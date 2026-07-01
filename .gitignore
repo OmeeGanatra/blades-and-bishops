@@ -1,0 +1,35 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+/ios/
+export.cfg
+export_presets.cfg
+
+# Godot editor imported assets cache
+.import/
+
+# Exported builds
+/build/
+/exports/
+*.apk
+*.aab
+*.ipa
+
+# Signing / secrets — NEVER commit these
+*.keystore
+*.jks
+release.keystore
+keystore.properties
+*.mobileprovision
+*.p12
+*.cer
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Local, machine-specific Claude Code settings (keep shared .claude/settings.json if added)
+.claude/settings.local.json

@@ -1,0 +1,33 @@
+; Engine configuration file.
+; Battle-style 3D chess for iOS + Android, built with Godot 4.3.
+; Full docs live in docs/. This file wires the autoload singleton,
+; the main scene, mobile display settings and the mobile renderer.
+
+config_version=5
+
+[application]
+
+config/name="Battle Chess"
+config/description="A premium 3D battle-chess for mobile. Capture a piece and watch the two fight it out."
+run/main_scene="res://src/main.tscn"
+config/features=PackedStringArray("4.3", "Mobile")
+config/icon="res://icon.svg"
+
+[autoload]
+
+Game="*res://src/autoload/game_manager.gd"
+
+[display]
+
+window/size/viewport_width=1080
+window/size/viewport_height=1920
+window/handheld/orientation=1
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
