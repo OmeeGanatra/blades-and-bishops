@@ -302,6 +302,16 @@ func _wait(duration: float) -> void:
 	await get_tree().create_timer(duration).timeout
 
 
+## A point STANDOFF_DISTANCE short of `to`, along the from->to direction, so a
+## melee attacker stops just short of overlapping the defender.
+func _standoff_point(from: Vector3, to: Vector3) -> Vector3:
+	var dir: Vector3 = to - from
+	var dist: float = dir.length()
+	if dist <= STANDOFF_DISTANCE:
+		return from
+	return to - dir.normalized() * STANDOFF_DISTANCE
+
+
 func _new_tween() -> Tween:
 	var t: Tween = create_tween()
 	_active_tween = t

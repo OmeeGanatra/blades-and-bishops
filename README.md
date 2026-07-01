@@ -1,6 +1,6 @@
 # Battle Chess (working title)
 
-A premium **3D battle-chess** for **iOS & Android**, built in **Godot 4.3**. Play
+A premium **3D battle-chess** for **iOS & Android**, built in **Godot 4.7**. Play
 normal chess — but when a piece captures another, the two fight it out in a
 choreographed 3D animation, in the spirit of Interplay's 1988 classic.
 
@@ -15,7 +15,7 @@ animation are in place. Real 3D models and fight choreography come next.
 
 ## Getting started
 
-1. **Install Godot 4.3** (standard build) — https://godotengine.org/download
+1. **Install Godot 4.7** (standard build) — https://godotengine.org/download
 2. Open this folder as a project in the Godot editor (`Import` → select
    `project.godot`).
 3. Press **Play** (F5). You get a full board; tap/click a piece to select it,

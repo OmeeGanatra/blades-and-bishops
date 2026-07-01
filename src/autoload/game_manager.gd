@@ -17,7 +17,7 @@ signal game_over(result: String) # "white" | "black" | "draw"
 
 # --- Configuration ---
 var vs_ai: bool = true
-var ai_color: int = ChessTypes.Color.BLACK
+var ai_color: int = ChessTypes.PieceColor.BLACK
 var difficulty: int = 2 # 0..3 -> search depth in ChessAI
 
 # --- State ---
@@ -87,7 +87,7 @@ func apply(move: ChessMove) -> void:
 	match status:
 		"checkmate":
 			# The side to move has been mated; the other side wins.
-			var winner: String = "black" if stm == ChessTypes.Color.WHITE else "white"
+			var winner: String = "black" if stm == ChessTypes.PieceColor.WHITE else "white"
 			game_over.emit(winner)
 		"stalemate", "draw":
 			game_over.emit("draw")

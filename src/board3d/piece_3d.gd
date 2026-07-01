@@ -30,7 +30,7 @@ func _rebuild() -> void:
 		c.queue_free()
 
 	var mat := StandardMaterial3D.new()
-	if piece_color == ChessTypes.Color.WHITE:
+	if piece_color == ChessTypes.PieceColor.WHITE:
 		mat.albedo_color = Color(0.90, 0.89, 0.85)
 		mat.metallic = 0.15
 		mat.roughness = 0.45

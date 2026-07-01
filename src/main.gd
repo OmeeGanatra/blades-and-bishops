@@ -56,7 +56,7 @@ func _build_environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	we.environment = env
 	add_child(we)
 
@@ -323,12 +323,12 @@ func _glide(piece: Piece3D, to_pos: Vector3) -> void:
 func _on_turn_changed(side_to_move: int) -> void:
 	if _game_over:
 		return
-	var who := "White" if side_to_move == ChessTypes.Color.WHITE else "Black"
+	var who := "White" if side_to_move == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s to move" % who
 
 
 func _on_check(side_in_check: int) -> void:
-	var who := "White" if side_in_check == ChessTypes.Color.WHITE else "Black"
+	var who := "White" if side_in_check == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s to move — Check!" % who
 
 

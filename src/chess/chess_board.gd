@@ -31,7 +31,7 @@ static func _piece_of(code: int) -> int:
 
 # 64-entry board, index = rank * 8 + file.
 var _sq: Array[int] = []
-var _side: int = ChessTypes.Color.WHITE
+var _side: int = ChessTypes.PieceColor.WHITE
 
 # Castling rights.
 var _wk_castle: bool = false   # White king-side (H-rook)
@@ -87,11 +87,11 @@ func _idx(sq: Vector2i) -> int:
 	return sq.y * 8 + sq.x
 
 
-func _get(sq: Vector2i) -> int:
+func _code_at(sq: Vector2i) -> int:
 	return _sq[sq.y * 8 + sq.x]
 
 
-func _set(sq: Vector2i, code: int) -> void:
+func _set_code(sq: Vector2i, code: int) -> void:
 	_sq[sq.y * 8 + sq.x] = code
 
 # --- FEN ----------------------------------------------------------------------
@@ -116,7 +116,7 @@ static func _piece_to_char(color: int, piece: int) -> String:
 		ChessTypes.Piece.ROOK: c = "r"
 		ChessTypes.Piece.QUEEN: c = "q"
 		ChessTypes.Piece.KING: c = "k"
-	if color == ChessTypes.Color.WHITE:
+	if color == ChessTypes.PieceColor.WHITE:
 		return c.to_upper()
 	return c
 
@@ -137,12 +137,12 @@ static func from_fen(fen: String) -> ChessBoard:
 				file += int(ch)
 			else:
 				var piece := ChessBoard._char_to_piece(ch)
-				var color := ChessTypes.Color.WHITE if ch == ch.to_upper() else ChessTypes.Color.BLACK
-				board._set(Vector2i(file, rank), ChessBoard._pack(color, piece))
+				var color := ChessTypes.PieceColor.WHITE if ch == ch.to_upper() else ChessTypes.PieceColor.BLACK
+				board._set_code(Vector2i(file, rank), ChessBoard._pack(color, piece))
 				file += 1
 
 	# 2) side to move
-	board._side = ChessTypes.Color.WHITE if parts[1] == "w" else ChessTypes.Color.BLACK
+	board._side = ChessTypes.PieceColor.WHITE if parts[1] == "w" else ChessTypes.PieceColor.BLACK
 
 	# 3) castling rights
 	var castle := parts[2]
@@ -174,7 +174,7 @@ func to_fen() -> String:
 		var rank := 7 - row_i
 		var empty_run := 0
 		for file in 8:
-			var code := _get(Vector2i(file, rank))
+			var code := _code_at(Vector2i(file, rank))
 			if code == EMPTY:
 				empty_run += 1
 			else:
@@ -187,7 +187,7 @@ func to_fen() -> String:
 		if row_i < 7:
 			placement += "/"
 
-	var side_str := "w" if _side == ChessTypes.Color.WHITE else "b"
+	var side_str := "w" if _side == ChessTypes.PieceColor.WHITE else "b"
 
 	var castle := ""
 	if _wk_castle: castle += "K"
@@ -212,7 +212,7 @@ func side_to_move() -> int:
 func piece_color_at(sq: Vector2i) -> int:
 	if not _in_bounds(sq):
 		return -1
-	var code := _get(sq)
+	var code := _code_at(sq)
 	if code == EMPTY:
 		return -1
 	return _color_of(code)
@@ -221,7 +221,7 @@ func piece_color_at(sq: Vector2i) -> int:
 func piece_type_at(sq: Vector2i) -> int:
 	if not _in_bounds(sq):
 		return -1
-	var code := _get(sq)
+	var code := _code_at(sq)
 	if code == EMPTY:
 		return -1
 	return _piece_of(code)
@@ -240,11 +240,11 @@ func _find_king(color: int) -> Vector2i:
 func _is_square_attacked(sq: Vector2i, by_color: int) -> bool:
 	# Pawn attacks: a pawn of `by_color` attacks diagonally forward. So `sq` is
 	# attacked if an enemy pawn sits on the square that would capture onto it.
-	var pawn_dir := 1 if by_color == ChessTypes.Color.WHITE else -1
+	var pawn_dir := 1 if by_color == ChessTypes.PieceColor.WHITE else -1
 	for df in [-1, 1]:
 		var src := Vector2i(sq.x + df, sq.y - pawn_dir)
 		if _in_bounds(src):
-			var code := _get(src)
+			var code := _code_at(src)
 			if code != EMPTY and _color_of(code) == by_color and _piece_of(code) == ChessTypes.Piece.PAWN:
 				return true
 
@@ -252,7 +252,7 @@ func _is_square_attacked(sq: Vector2i, by_color: int) -> bool:
 	for d in _KNIGHT_DELTAS:
 		var src2: Vector2i = sq + d
 		if _in_bounds(src2):
-			var code2 := _get(src2)
+			var code2 := _code_at(src2)
 			if code2 != EMPTY and _color_of(code2) == by_color and _piece_of(code2) == ChessTypes.Piece.KNIGHT:
 				return true
 
@@ -260,7 +260,7 @@ func _is_square_attacked(sq: Vector2i, by_color: int) -> bool:
 	for d in _KING_DELTAS:
 		var src3: Vector2i = sq + d
 		if _in_bounds(src3):
-			var code3 := _get(src3)
+			var code3 := _code_at(src3)
 			if code3 != EMPTY and _color_of(code3) == by_color and _piece_of(code3) == ChessTypes.Piece.KING:
 				return true
 
@@ -268,7 +268,7 @@ func _is_square_attacked(sq: Vector2i, by_color: int) -> bool:
 	for dir in _BISHOP_DIRS:
 		var cur: Vector2i = sq + dir
 		while _in_bounds(cur):
-			var c := _get(cur)
+			var c := _code_at(cur)
 			if c != EMPTY:
 				if _color_of(c) == by_color:
 					var pt := _piece_of(c)
@@ -281,7 +281,7 @@ func _is_square_attacked(sq: Vector2i, by_color: int) -> bool:
 	for dir in _ROOK_DIRS:
 		var cur2: Vector2i = sq + dir
 		while _in_bounds(cur2):
-			var c2 := _get(cur2)
+			var c2 := _code_at(cur2)
 			if c2 != EMPTY:
 				if _color_of(c2) == by_color:
 					var pt2 := _piece_of(c2)
@@ -302,13 +302,13 @@ func is_in_check(color: int) -> bool:
 # --- pseudo-legal move generation ---------------------------------------------
 
 func _add_pawn_moves(from: Vector2i, color: int, out: Array) -> void:
-	var dir := 1 if color == ChessTypes.Color.WHITE else -1
-	var start_rank := 1 if color == ChessTypes.Color.WHITE else 6
-	var promo_rank := 7 if color == ChessTypes.Color.WHITE else 0
+	var dir := 1 if color == ChessTypes.PieceColor.WHITE else -1
+	var start_rank := 1 if color == ChessTypes.PieceColor.WHITE else 6
+	var promo_rank := 7 if color == ChessTypes.PieceColor.WHITE else 0
 
 	# Single push.
 	var one := Vector2i(from.x, from.y + dir)
-	if _in_bounds(one) and _get(one) == EMPTY:
+	if _in_bounds(one) and _code_at(one) == EMPTY:
 		if one.y == promo_rank:
 			_add_promotions(from, one, false, Vector2i(-1, -1), out)
 		else:
@@ -319,7 +319,7 @@ func _add_pawn_moves(from: Vector2i, color: int, out: Array) -> void:
 		# Double push.
 		if from.y == start_rank:
 			var two := Vector2i(from.x, from.y + 2 * dir)
-			if _get(two) == EMPTY:
+			if _code_at(two) == EMPTY:
 				var m2 := ChessMove.new()
 				m2.from = from
 				m2.to = two
@@ -330,7 +330,7 @@ func _add_pawn_moves(from: Vector2i, color: int, out: Array) -> void:
 		var cap := Vector2i(from.x + df, from.y + dir)
 		if not _in_bounds(cap):
 			continue
-		var code := _get(cap)
+		var code := _code_at(cap)
 		if code != EMPTY and _color_of(code) != color:
 			if cap.y == promo_rank:
 				_add_promotions(from, cap, true, cap, out)
@@ -368,7 +368,7 @@ func _add_step_moves(from: Vector2i, color: int, deltas: Array, out: Array) -> v
 		var to: Vector2i = from + d
 		if not _in_bounds(to):
 			continue
-		var code := _get(to)
+		var code := _code_at(to)
 		if code == EMPTY:
 			var m := ChessMove.new()
 			m.from = from
@@ -387,7 +387,7 @@ func _add_slide_moves(from: Vector2i, color: int, dirs: Array, out: Array) -> vo
 	for dir in dirs:
 		var cur: Vector2i = from + dir
 		while _in_bounds(cur):
-			var code := _get(cur)
+			var code := _code_at(cur)
 			if code == EMPTY:
 				var m := ChessMove.new()
 				m.from = from
@@ -407,39 +407,39 @@ func _add_slide_moves(from: Vector2i, color: int, dirs: Array, out: Array) -> vo
 
 func _add_castle_moves(color: int, out: Array) -> void:
 	var enemy := 1 - color
-	if color == ChessTypes.Color.WHITE:
+	if color == ChessTypes.PieceColor.WHITE:
 		var king_sq := Vector2i(4, 0)
 		# King must actually be on its home square and not in check.
-		if _get(king_sq) != ChessBoard._pack(color, ChessTypes.Piece.KING):
+		if _code_at(king_sq) != ChessBoard._pack(color, ChessTypes.Piece.KING):
 			return
 		if _is_square_attacked(king_sq, enemy):
 			return
 		# King-side: f1,g1 empty; king passes e1->f1->g1 all unattacked.
 		if _wk_castle:
-			if _get(Vector2i(5, 0)) == EMPTY and _get(Vector2i(6, 0)) == EMPTY:
-				if _get(Vector2i(7, 0)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
+			if _code_at(Vector2i(5, 0)) == EMPTY and _code_at(Vector2i(6, 0)) == EMPTY:
+				if _code_at(Vector2i(7, 0)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
 					if not _is_square_attacked(Vector2i(5, 0), enemy) and not _is_square_attacked(Vector2i(6, 0), enemy):
 						_append_castle(king_sq, Vector2i(6, 0), out)
 		# Queen-side: b1,c1,d1 empty; king passes e1->d1->c1 unattacked.
 		if _wq_castle:
-			if _get(Vector2i(1, 0)) == EMPTY and _get(Vector2i(2, 0)) == EMPTY and _get(Vector2i(3, 0)) == EMPTY:
-				if _get(Vector2i(0, 0)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
+			if _code_at(Vector2i(1, 0)) == EMPTY and _code_at(Vector2i(2, 0)) == EMPTY and _code_at(Vector2i(3, 0)) == EMPTY:
+				if _code_at(Vector2i(0, 0)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
 					if not _is_square_attacked(Vector2i(3, 0), enemy) and not _is_square_attacked(Vector2i(2, 0), enemy):
 						_append_castle(king_sq, Vector2i(2, 0), out)
 	else:
 		var king_sq_b := Vector2i(4, 7)
-		if _get(king_sq_b) != ChessBoard._pack(color, ChessTypes.Piece.KING):
+		if _code_at(king_sq_b) != ChessBoard._pack(color, ChessTypes.Piece.KING):
 			return
 		if _is_square_attacked(king_sq_b, enemy):
 			return
 		if _bk_castle:
-			if _get(Vector2i(5, 7)) == EMPTY and _get(Vector2i(6, 7)) == EMPTY:
-				if _get(Vector2i(7, 7)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
+			if _code_at(Vector2i(5, 7)) == EMPTY and _code_at(Vector2i(6, 7)) == EMPTY:
+				if _code_at(Vector2i(7, 7)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
 					if not _is_square_attacked(Vector2i(5, 7), enemy) and not _is_square_attacked(Vector2i(6, 7), enemy):
 						_append_castle(king_sq_b, Vector2i(6, 7), out)
 		if _bq_castle:
-			if _get(Vector2i(1, 7)) == EMPTY and _get(Vector2i(2, 7)) == EMPTY and _get(Vector2i(3, 7)) == EMPTY:
-				if _get(Vector2i(0, 7)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
+			if _code_at(Vector2i(1, 7)) == EMPTY and _code_at(Vector2i(2, 7)) == EMPTY and _code_at(Vector2i(3, 7)) == EMPTY:
+				if _code_at(Vector2i(0, 7)) == ChessBoard._pack(color, ChessTypes.Piece.ROOK):
 					if not _is_square_attacked(Vector2i(3, 7), enemy) and not _is_square_attacked(Vector2i(2, 7), enemy):
 						_append_castle(king_sq_b, Vector2i(2, 7), out)
 
@@ -498,7 +498,7 @@ func make_move(move: ChessMove) -> void:
 	var undo := {
 		"from": move.from,
 		"to": move.to,
-		"moved_code": _get(move.from),
+		"moved_code": _code_at(move.from),
 		"captured_code": EMPTY,
 		"captured_square": move.captured_square,
 		"ep_target": _ep_target,
@@ -517,7 +517,7 @@ func make_move(move: ChessMove) -> void:
 
 	# Record any captured piece (normal or en passant).
 	if move.captured_square.x != -1:
-		undo["captured_code"] = _get(move.captured_square)
+		undo["captured_code"] = _code_at(move.captured_square)
 
 	# Halfmove clock: reset on pawn move or capture.
 	if piece == ChessTypes.Piece.PAWN or move.is_capture:
@@ -528,14 +528,14 @@ func make_move(move: ChessMove) -> void:
 	# Remove captured piece (do this before writing to `to`, since for en
 	# passant the captured square differs from `to`).
 	if move.captured_square.x != -1:
-		_set(move.captured_square, EMPTY)
+		_set_code(move.captured_square, EMPTY)
 
 	# Move the piece.
-	_set(move.from, EMPTY)
+	_set_code(move.from, EMPTY)
 	if move.promotion != -1:
-		_set(move.to, ChessBoard._pack(color, move.promotion))
+		_set_code(move.to, ChessBoard._pack(color, move.promotion))
 	else:
-		_set(move.to, undo["moved_code"])
+		_set_code(move.to, undo["moved_code"])
 
 	# Castling: move the rook too.
 	if move.is_castle:
@@ -543,15 +543,15 @@ func make_move(move: ChessMove) -> void:
 		if move.to.x == 6:   # king-side
 			var rf := Vector2i(7, rank)
 			var rt := Vector2i(5, rank)
-			_set(rt, _get(rf))
-			_set(rf, EMPTY)
+			_set_code(rt, _code_at(rf))
+			_set_code(rf, EMPTY)
 			undo["rook_from"] = rf
 			undo["rook_to"] = rt
 		else:                # queen-side (to.x == 2)
 			var rf2 := Vector2i(0, rank)
 			var rt2 := Vector2i(3, rank)
-			_set(rt2, _get(rf2))
-			_set(rf2, EMPTY)
+			_set_code(rt2, _code_at(rf2))
+			_set_code(rf2, EMPTY)
 			undo["rook_from"] = rf2
 			undo["rook_to"] = rt2
 
@@ -564,7 +564,7 @@ func make_move(move: ChessMove) -> void:
 	_update_castling_rights(move, color, piece)
 
 	# Fullmove number increments after Black moves.
-	if color == ChessTypes.Color.BLACK:
+	if color == ChessTypes.PieceColor.BLACK:
 		_fullmove_number += 1
 
 	# Flip side.
@@ -576,7 +576,7 @@ func make_move(move: ChessMove) -> void:
 func _update_castling_rights(move: ChessMove, color: int, piece: int) -> void:
 	# Lose rights if king moves.
 	if piece == ChessTypes.Piece.KING:
-		if color == ChessTypes.Color.WHITE:
+		if color == ChessTypes.PieceColor.WHITE:
 			_wk_castle = false
 			_wq_castle = false
 		else:
@@ -621,20 +621,20 @@ func _unmake_move() -> void:
 
 	# Restore the moved piece to its origin (undo promotion automatically since
 	# we stored the original moved_code).
-	_set(undo["from"], undo["moved_code"])
-	_set(undo["to"], EMPTY)
+	_set_code(undo["from"], undo["moved_code"])
+	_set_code(undo["to"], EMPTY)
 
 	# Undo rook move for castling.
 	if undo["is_castle"]:
 		var rf = undo["rook_from"]
 		var rt = undo["rook_to"]
-		_set(rf, _get(rt))
-		_set(rt, EMPTY)
+		_set_code(rf, _code_at(rt))
+		_set_code(rt, EMPTY)
 
 	# Restore any captured piece to its square.
 	var cap_sq = undo["captured_square"]
 	if cap_sq.x != -1:
-		_set(cap_sq, undo["captured_code"])
+		_set_code(cap_sq, undo["captured_code"])
 
 # --- status -------------------------------------------------------------------
 

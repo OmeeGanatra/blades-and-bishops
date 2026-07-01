@@ -165,7 +165,7 @@ func _evaluate(board: ChessBoard) -> int:
 			var val: int = _VALUES[piece]
 			var pst := _pst_for(piece)
 			var pst_val: int
-			if color == ChessTypes.Color.WHITE:
+			if color == ChessTypes.PieceColor.WHITE:
 				pst_val = pst[rank * 8 + file]
 				white_score += val + pst_val
 			else:
@@ -174,6 +174,6 @@ func _evaluate(board: ChessBoard) -> int:
 				white_score -= val + pst_val
 
 	# Negamax: return score relative to the side to move.
-	if board.side_to_move() == ChessTypes.Color.WHITE:
+	if board.side_to_move() == ChessTypes.PieceColor.WHITE:
 		return white_score
 	return -white_score
