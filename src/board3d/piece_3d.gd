@@ -54,6 +54,13 @@ func get_animation_player() -> AnimationPlayer:
 	return _anim_player
 
 
+## Play a named state clip (idle/select/move/…) on a loaded real model, if it has
+## that clip. No-op for procedural placeholders, so callers never need to check.
+func play_anim(anim_name: String) -> void:
+	if _anim_player != null and _anim_player.has_animation(anim_name):
+		_anim_player.play(anim_name)
+
+
 func _rebuild() -> void:
 	_anim_player = null
 	for c in get_children():
@@ -70,6 +77,7 @@ func _rebuild() -> void:
 			var model: Node = (packed as PackedScene).instantiate()
 			add_child(model)
 			_anim_player = _find_animation_player(model)
+			play_anim("idle")
 			return
 		# Fall through to procedural if the resource wasn't a scene.
 		push_warning("Piece3D: %s is not a PackedScene; using procedural fallback." % path)

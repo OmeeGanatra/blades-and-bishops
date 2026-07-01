@@ -130,10 +130,10 @@ static func _pawn_parts() -> Array:
 	# Shield on the left arm (accent).
 	p.append({"mesh": _box(0.05, 0.20, 0.16), "pos": Vector3(-0.21, 0.42, 0.04), "accent": true})
 	# Spear shaft angled forward over the right shoulder.
-	p.append({"mesh": _cyl(0.02, 0.02, 0.66), "pos": Vector3(0.20, 0.55, 0.02),
+	p.append({"mesh": _cyl(0.02, 0.02, 0.74), "pos": Vector3(0.20, 0.60, 0.02),
 		"rot": Vector3(deg_to_rad(10), 0, deg_to_rad(-8)), "accent": true})
 	# Spear tip.
-	p.append({"mesh": _cone(0.05, 0.12), "pos": Vector3(0.24, 0.88, 0.05),
+	p.append({"mesh": _cone(0.05, 0.14), "pos": Vector3(0.24, 0.99, 0.05),
 		"rot": Vector3(deg_to_rad(10), 0, deg_to_rad(-8)), "accent": true})
 	return p
 
@@ -182,7 +182,7 @@ static func _bishop_parts() -> Array:
 	# Head.
 	p.append({"mesh": _sphere(0.11), "pos": Vector3(0, 0.98, 0)})
 	# Pointed wizard mitre / hat (accent) — the signature.
-	p.append({"mesh": _cone(0.16, 0.34, true), "pos": Vector3(0, 1.18, 0), "accent": true})
+	p.append({"mesh": _cone(0.16, 0.32, true), "pos": Vector3(0, 1.15, 0), "accent": true})
 	# Staff / crozier held at the front (accent).
 	p.append({"mesh": _cyl(0.02, 0.02, 0.80), "pos": Vector3(0.0, 0.60, 0.20)})
 	p.append({"mesh": _torus(0.05, 0.02, true), "pos": Vector3(0.0, 1.02, 0.20),
@@ -198,16 +198,16 @@ static func _rook_parts() -> Array:
 	# Massive lower torso.
 	p.append({"mesh": _box(0.48, 0.42, 0.42), "pos": Vector3(0, 0.32, 0)})
 	# Upper torso / head-block, slightly narrower.
-	p.append({"mesh": _box(0.42, 0.30, 0.38), "pos": Vector3(0, 0.66, 0)})
+	p.append({"mesh": _box(0.42, 0.34, 0.38), "pos": Vector3(0, 0.70, 0)})
 	# Glowing "eye" slit accent on the face.
-	p.append({"mesh": _box(0.30, 0.05, 0.04), "pos": Vector3(0, 0.70, 0.20), "accent": true})
+	p.append({"mesh": _box(0.30, 0.05, 0.04), "pos": Vector3(0, 0.74, 0.20), "accent": true})
 	# Stubby golem arms.
 	p.append({"mesh": _box(0.12, 0.28, 0.16), "pos": Vector3(-0.30, 0.36, 0)})
 	p.append({"mesh": _box(0.12, 0.28, 0.16), "pos": Vector3(0.30, 0.36, 0)})
 	# Four crenellations crowning the tower (accent).
 	for off in [Vector3(0.15, 0, 0.13), Vector3(-0.15, 0, 0.13),
 			Vector3(0.15, 0, -0.13), Vector3(-0.15, 0, -0.13)]:
-		p.append({"mesh": _box(0.12, 0.16, 0.12), "pos": Vector3(off.x, 0.89, off.z), "accent": true})
+		p.append({"mesh": _box(0.12, 0.18, 0.12), "pos": Vector3(off.x, 0.99, off.z), "accent": true})
 	return p
 
 
@@ -231,7 +231,7 @@ static func _queen_parts() -> Array:
 	for i in range(spikes):
 		var a: float = TAU * float(i) / float(spikes)
 		var r := 0.10
-		p.append({"mesh": _cone(0.03, 0.11), "pos": Vector3(cos(a) * r, 1.31, sin(a) * r),
+		p.append({"mesh": _cone(0.03, 0.10), "pos": Vector3(cos(a) * r, 1.29, sin(a) * r),
 			"accent": true})
 	return p
 
@@ -252,10 +252,10 @@ static func _king_parts() -> Array:
 	p.append({"mesh": _cyl(0.08, 0.09, 0.06), "pos": Vector3(0, 0.99, 0)})
 	p.append({"mesh": _sphere(0.12), "pos": Vector3(0, 1.10, 0)})
 	# Crown band (accent).
-	p.append({"mesh": _cyl(0.135, 0.135, 0.08, true), "pos": Vector3(0, 1.22, 0), "accent": true})
+	p.append({"mesh": _cyl(0.135, 0.135, 0.08, true), "pos": Vector3(0, 1.19, 0), "accent": true})
 	# Cross atop the crown (accent) — vertical + horizontal bars.
-	p.append({"mesh": _box(0.05, 0.20, 0.05), "pos": Vector3(0, 1.36, 0), "accent": true})
-	p.append({"mesh": _box(0.15, 0.05, 0.05), "pos": Vector3(0, 1.36, 0), "accent": true})
+	p.append({"mesh": _box(0.05, 0.18, 0.05), "pos": Vector3(0, 1.25, 0), "accent": true})
+	p.append({"mesh": _box(0.15, 0.05, 0.05), "pos": Vector3(0, 1.24, 0), "accent": true})
 	return p
 
 

@@ -19,6 +19,7 @@ signal game_over(result: String) # "white" | "black" | "draw"
 var vs_ai: bool = true
 var ai_color: int = ChessTypes.PieceColor.BLACK
 var difficulty: int = 2 # 0..3 -> time/depth caps in ChessAI
+var battle_speed: int = 0 # 0 = Full, 1 = Fast, 2 = Instant (capture animations)
 
 # --- State ---
 var board: ChessBoard
@@ -163,6 +164,7 @@ func _meta() -> Dictionary:
 		"vs_ai": vs_ai,
 		"difficulty": difficulty,
 		"ai_color": ai_color,
+		"battle_speed": battle_speed,
 		"fen": board.to_fen() if board else "",
 	}
 
@@ -183,6 +185,7 @@ func load_from_uci(history: PackedStringArray, meta: Dictionary) -> void:
 	vs_ai = bool(meta.get("vs_ai", vs_ai))
 	difficulty = int(meta.get("difficulty", difficulty))
 	ai_color = int(meta.get("ai_color", ai_color))
+	battle_speed = int(meta.get("battle_speed", battle_speed))
 	turn_changed.emit(board.side_to_move())
 
 

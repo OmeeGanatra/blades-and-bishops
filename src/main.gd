@@ -26,6 +26,11 @@ var _status_label: Label
 var _undo_btn: Button
 var _mode_btn: Button
 var _diff_btn: Button
+var _speed_btn: Button
+var _sfx: AudioStreamPlayer
+var _cam_home: Vector3
+var _cam_dollied: bool = false
+var _haptics: bool = true
 
 # Logical square -> Piece3D node.
 var _pieces: Dictionary = {}
@@ -61,6 +66,7 @@ func _ready() -> void:
 	_update_last_move_highlight()
 	_update_turn_label()
 	_refresh_option_buttons()
+	_apply_battle_speed()
 
 	# The Game autoload may have resumed a finished or AI-to-move game.
 	await get_tree().process_frame
@@ -110,6 +116,7 @@ func _build_environment() -> void:
 	add_child(_camera)
 	_camera.position = Vector3(0, 11.0, 9.0)
 	_camera.look_at(Vector3.ZERO, Vector3.UP)
+	_cam_home = _camera.position
 
 
 func _build_board() -> void:
@@ -120,6 +127,12 @@ func _build_board() -> void:
 	_battle = BattleAnimator.new()
 	_battle.name = "BattleAnimator"
 	add_child(_battle)
+	_battle.battle_focus.connect(_on_battle_focus)
+	_battle.battle_impact.connect(_on_battle_impact)
+
+	# Impact SFX player (no clip asset yet — wired stub; drop a stream in later).
+	_sfx = AudioStreamPlayer.new()
+	add_child(_sfx)
 
 
 func _build_ui_overlays() -> void:
@@ -159,7 +172,7 @@ func _build_hud() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	bottom.add_child(row)
 
-	var new_btn := _make_hud_button("New Game")
+	var new_btn := _make_hud_button("New")
 	new_btn.pressed.connect(_new_game)
 	row.add_child(new_btn)
 
@@ -175,13 +188,18 @@ func _build_hud() -> void:
 	_diff_btn.pressed.connect(_on_difficulty_pressed)
 	row.add_child(_diff_btn)
 
+	_speed_btn = _make_hud_button("⚔ Full")
+	_speed_btn.pressed.connect(_on_speed_pressed)
+	row.add_child(_speed_btn)
+
 
 func _make_hud_button(text: String) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.add_theme_font_size_override("font_size", 30)
+	b.add_theme_font_size_override("font_size", 26)
 	b.custom_minimum_size = Vector2(0, 88)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.clip_text = true
 	return b
 
 
@@ -217,9 +235,14 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 # ----------------------------------------------------------------------------
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _busy or _game_over:
+	if _game_over:
 		return
 	if _picker.is_showing() or _overlay.is_result_shown():
+		return
+	if _busy:
+		# During an animation/AI turn, a tap fast-forwards the current battle.
+		if _is_press_event(event):
+			_battle.skip_current()
 		return
 
 	if event is InputEventScreenTouch:
@@ -324,6 +347,9 @@ func _try_select(sq: Vector2i) -> void:
 		_selected = INVALID
 		return
 	_board.show_moves(sq, _legal_targets)
+	var sp: Piece3D = _pieces.get(sq)
+	if sp:
+		sp.play_anim("select")
 
 
 func _clear_selection() -> void:
@@ -437,6 +463,7 @@ func _perform_move(move: ChessMove) -> void:
 		await _battle.play_capture(mover, captured, mover.piece_type, captured.piece_type)
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
+		await _restore_camera()
 
 	if mover != null:
 		await _glide(mover, _board.board_to_world(move.to))
@@ -481,11 +508,14 @@ func _relocate_castled_rook(move: ChessMove) -> void:
 func _glide(piece: Piece3D, to_pos: Vector3) -> void:
 	if not is_instance_valid(piece):
 		return
+	piece.play_anim("move")
 	var tween := create_tween()
 	tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	tween.tween_property(piece, "position", to_pos + Vector3(0, 0.35, 0), GLIDE_TIME * 0.5)
 	tween.tween_property(piece, "position", to_pos, GLIDE_TIME * 0.5)
 	await tween.finished
+	if is_instance_valid(piece):
+		piece.play_anim("idle")
 
 
 # ----------------------------------------------------------------------------
@@ -568,9 +598,70 @@ func _on_difficulty_pressed() -> void:
 	_refresh_option_buttons()
 
 
+func _on_speed_pressed() -> void:
+	Game.battle_speed = (Game.battle_speed + 1) % 3
+	Game.save_now()
+	_apply_battle_speed()
+
+
+func _apply_battle_speed() -> void:
+	match Game.battle_speed:
+		1: # Fast
+			_battle.speed_scale = 2.2
+			_battle.instant = false
+		2: # Instant
+			_battle.speed_scale = 1.0
+			_battle.instant = true
+		_: # Full
+			_battle.speed_scale = 1.0
+			_battle.instant = false
+	if _speed_btn:
+		_speed_btn.text = ["⚔ Full", "⚔ Fast", "⚔ Inst"][clampi(Game.battle_speed, 0, 2)]
+
+
+# ----------------------------------------------------------------------------
+# Battle feedback: camera framing, haptics + SFX, tap-to-skip
+# ----------------------------------------------------------------------------
+
+func _is_press_event(event: InputEvent) -> bool:
+	if event is InputEventScreenTouch:
+		return event.pressed
+	if event is InputEventMouseButton:
+		return event.pressed and event.button_index == MOUSE_BUTTON_LEFT
+	return false
+
+
+func _on_battle_focus(midpoint: Vector3) -> void:
+	# Gentle, bounded dolly toward the duel so captures feel cinematic without
+	# ever risking a broken frame. Restored by _restore_camera() afterwards.
+	_cam_dollied = true
+	var framed: Vector3 = midpoint + Vector3(0, 4.6, 4.2)
+	var target: Vector3 = _cam_home.lerp(framed, 0.33)
+	var tw := create_tween()
+	tw.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_property(_camera, "position", target, 0.35)
+
+
+func _restore_camera() -> void:
+	if not _cam_dollied:
+		return
+	_cam_dollied = false
+	var tw := create_tween()
+	tw.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(_camera, "position", _cam_home, 0.35)
+	await tw.finished
+
+
+func _on_battle_impact(_impact_position: Vector3, _attacker_type: int) -> void:
+	if _haptics:
+		Input.vibrate_handheld(30) # no-op on desktop; real on mobile
+	if _sfx.stream != null:
+		_sfx.play() # silent until an impact SFX asset is assigned
+
+
 func _refresh_option_buttons() -> void:
 	if _mode_btn:
-		_mode_btn.text = "vs AI" if Game.vs_ai else "2 Players"
+		_mode_btn.text = "vs AI" if Game.vs_ai else "2P"
 	if _diff_btn:
 		_diff_btn.text = "Lvl %d" % (Game.difficulty + 1)
 		_diff_btn.disabled = not Game.vs_ai

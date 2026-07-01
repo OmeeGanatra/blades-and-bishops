@@ -9,15 +9,23 @@ choreographed 3D animation, in the spirit of Interplay's 1988 classic.
 
 ## Status
 
-**Milestone M2 (in progress) — 3D art system.** On top of M1's playable game
-(drag+tap input, threaded AI, promotion picker, undo, save/resume, overlays):
-a **drop-in `.glb` model pipeline** (name a file `assets/models/white_knight.glb`
-and `Piece3D` uses it automatically, animation player included), **stylized
-procedural combatant placeholders** (mounted knight, golem rook, wizard bishop…),
-and a **premium board** with ivory/obsidian materials + coordinate labels. The art
-direction is **character combatants**; the remaining M2 work is producing the real
-rigged/animated character models (see [docs/CHARACTER_ART_BRIEF.md](docs/CHARACTER_ART_BRIEF.md)),
-which then feed the M3 battle-animation system.
+**Milestones M2 + M3 wired — 3D art system & battle animations.** On top of M1's
+playable game: a **drop-in `.glb` model pipeline** (`Piece3D` auto-loads
+`assets/models/white_knight.glb` etc., animation player included), **procedural
+combatant placeholders** (mounted knight, golem rook, wizard bishop…), a **premium
+board**, and the **battle-animation system** — on a capture the animator plays the
+matchup's real fight clips when a model provides them (else a placeholder clash),
+with a cinematic camera dolly, **impact haptics/SFX hook**, tap-to-skip, and a
+Full/Fast/Instant speed setting.
+
+**Remaining before it fully sings: the actual character models.** The art direction
+is **character combatants**; production is external. Ready-to-use kit:
+- [docs/AI_3D_PROMPTS.md](docs/AI_3D_PROMPTS.md) — paste-ready Meshy/Tripo/Rodin prompts
+- [docs/ARTIST_WORK_ORDER.md](docs/ARTIST_WORK_ORDER.md) — commission-ready spec + IP terms
+- [docs/CHARACTER_ART_BRIEF.md](docs/CHARACTER_ART_BRIEF.md) — per-piece briefs + clip list
+
+Drop correctly-named `.glb` files into `assets/models/` and they light up
+automatically — models, materials, and fight clips — with zero code changes.
 
 > After adding new `class_name` scripts, run `godot --headless --editor --quit-after 40`
 > once so Godot registers them before headless runs/tests.
