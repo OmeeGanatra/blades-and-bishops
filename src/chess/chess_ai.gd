@@ -112,36 +112,91 @@ func _pst_for(piece: int) -> Array:
 	return _PST_PAWN
 
 
-## Public entry point. difficulty 0..3 => depth 1..4.
+## Public entry point (back-compat). difficulty 0..3 maps to a per-difficulty
+## time budget and depth cap; the move is chosen by the timed iterative
+## deepening search. Returns null if there are no legal moves.
 func choose_move(board: ChessBoard, difficulty: int) -> ChessMove:
+	var d := clampi(difficulty, 0, _DIFFICULTY_CAPS.size() - 1)
+	var cap: Array = _DIFFICULTY_CAPS[d]
+	return choose_move_timed(board, cap[0], cap[1])
+
+
+## Iterative-deepening search under a wall-clock budget.
+##
+## Searches depth 1, 2, 3 ... up to max_depth, keeping the best move from the
+## last FULLY completed depth. Stops when the elapsed time exceeds max_millis or
+## max_depth is reached. The best move of the previous depth is searched first
+## at the next depth to strengthen alpha-beta pruning.
+##
+## Returns the best legal move, or null if there are no legal moves. Never
+## returns an illegal move. Leaves the board exactly as it was received.
+func choose_move_timed(board: ChessBoard, max_millis: int, max_depth: int = 6) -> ChessMove:
 	var moves := board.generate_legal_moves()
 	if moves.is_empty():
 		return null
 
-	var depth := clampi(difficulty, 0, 3) + 1
 	_order_moves(moves)
 
-	var best_move: ChessMove = moves[0]
-	var best_score := -_INF
-	var alpha := -_INF
-	var beta := _INF
+	# Deadline is absolute wall-clock time in msec.
+	var deadline: int = Time.get_ticks_msec() + maxi(0, max_millis)
+	var depth_cap: int = maxi(1, max_depth)
 
-	for m in moves:
-		board.make_move(m)
-		var score := -_negamax(board, depth - 1, -beta, -alpha)
-		board._unmake_move()
-		if score > best_score:
-			best_score = score
-			best_move = m
-		if score > alpha:
-			alpha = score
+	# Best move from the last fully completed depth. Seeded with a legal move so
+	# we always have something valid to return even if depth 1 is interrupted.
+	var best_move: ChessMove = moves[0]
+
+	for depth in range(1, depth_cap + 1):
+		var alpha := -_INF
+		var beta := _INF
+		# Best move / score for THIS depth. Committed to best_move only if the
+		# depth completes without running out of time.
+		var iter_best_move: ChessMove = moves[0]
+		var iter_best_score := -_INF
+		var aborted := false
+
+		for m in moves:
+			board.make_move(m)
+			var score := -_negamax(board, depth - 1, -beta, -alpha, deadline)
+			board._unmake_move()
+
+			# If time ran out mid-search, this depth's results are unreliable;
+			# discard them and keep the previous (completed) depth's best move.
+			if _time_up(deadline):
+				aborted = true
+				break
+
+			if score > iter_best_score:
+				iter_best_score = score
+				iter_best_move = m
+			if score > alpha:
+				alpha = score
+
+		if aborted:
+			break
+
+		# Depth completed: commit its best move and search it first next depth.
+		best_move = iter_best_move
+		var idx := moves.find(iter_best_move)
+		if idx > 0:
+			moves.remove_at(idx)
+			moves.insert(0, iter_best_move)
+
+		# No point searching deeper once we've spent the budget.
+		if _time_up(deadline):
+			break
 
 	return best_move
 
 
-func _negamax(board: ChessBoard, depth: int, alpha: int, beta: int) -> int:
+static func _time_up(deadline: int) -> bool:
+	return Time.get_ticks_msec() >= deadline
+
+
+func _negamax(board: ChessBoard, depth: int, alpha: int, beta: int, deadline: int) -> int:
 	if depth == 0:
-		return _evaluate(board)
+		# Resolve pending captures before the static eval to avoid horizon
+		# blunders (e.g. standing pat right after hanging a queen).
+		return _quiescence(board, alpha, beta, deadline, 0)
 
 	var moves := board.generate_legal_moves()
 	if moves.is_empty():
@@ -155,8 +210,14 @@ func _negamax(board: ChessBoard, depth: int, alpha: int, beta: int) -> int:
 	var best := -_INF
 	for m in moves:
 		board.make_move(m)
-		var score := -_negamax(board, depth - 1, -beta, -alpha)
+		var score := -_negamax(board, depth - 1, -beta, -alpha, deadline)
 		board._unmake_move()
+
+		# Time cutoff: the caller discards this depth's result, so returning
+		# here is safe. The board is already unmade, so it stays balanced.
+		if _time_up(deadline):
+			return best if best > -_INF else score
+
 		if score > best:
 			best = score
 		if best > alpha:
@@ -164,6 +225,45 @@ func _negamax(board: ChessBoard, depth: int, alpha: int, beta: int) -> int:
 		if alpha >= beta:
 			break   # beta cutoff
 	return best
+
+
+## Quiescence search: from a leaf, keep resolving captures (and promotions) so
+## the static evaluation is only applied to a "quiet" position. Uses the
+## stand-pat score as a lower bound. Bounded by _MAX_QUIESCENCE_PLY and the
+## time deadline. Always leaves the board balanced.
+func _quiescence(board: ChessBoard, alpha: int, beta: int, deadline: int, ply: int) -> int:
+	var stand_pat := _evaluate(board)
+	if ply >= _MAX_QUIESCENCE_PLY:
+		return stand_pat
+	if stand_pat >= beta:
+		return beta
+	if stand_pat > alpha:
+		alpha = stand_pat
+
+	var moves := board.generate_legal_moves()
+	# Only consider captures and promotions in quiescence.
+	var tactical: Array = []
+	for m in moves:
+		if m.is_capture or m.promotion != -1:
+			tactical.append(m)
+	if tactical.is_empty():
+		return alpha
+	_order_moves(tactical)
+
+	for m in tactical:
+		board.make_move(m)
+		var score := -_quiescence(board, -beta, -alpha, deadline, ply + 1)
+		board._unmake_move()
+
+		# Time cutoff: board already unmade, so returning is balanced.
+		if _time_up(deadline):
+			return alpha
+
+		if score >= beta:
+			return beta
+		if score > alpha:
+			alpha = score
+	return alpha
 
 
 ## Tiny move ordering: captures (and promotions) first.

@@ -1,23 +1,31 @@
 extends Node3D
 ## Main — the view/controller that turns Game logic into a playable 3D scene.
 ##
-## Responsibilities:
-##   * Build the camera, lighting, environment, board and a minimal HUD in code.
-##   * Spawn a Piece3D for every piece and keep a square -> Piece3D map in sync.
-##   * Translate taps/clicks into logical squares and drive selection + moves.
-##   * Sequence a move: play the capture "battle" animation, glide the piece,
-##     then commit to Game. Ask the AI for its reply when it's the AI's turn.
+## Builds the camera/lights/board/HUD, spawns pieces, translates taps AND drags
+## into moves, sequences each move (capture "battle" -> glide -> commit), asks a
+## background-threaded AI for its reply so the UI never freezes, and wires the
+## promotion picker, game-over/rematch overlay, undo and save/resume.
 ##
-## All game rules live in the Game autoload; all fight choreography lives in
-## BattleAnimator. This file is the glue between them.
+## All rules live in the Game autoload; all fight choreography lives in
+## BattleAnimator. This file is the glue between logic and presentation.
 
 const INVALID := Vector2i(-1, -1)
 const GLIDE_TIME := 0.28
+const DRAG_THRESHOLD := 14.0     # px of movement before a press becomes a drag
+const DRAG_LIFT := 0.6           # world-units a dragged piece floats above board
 
+# Scene nodes.
 var _board: Board3D
 var _battle: BattleAnimator
 var _camera: Camera3D
+var _picker: PromotionPicker
+var _overlay: GameOverlay
+
+# HUD.
 var _status_label: Label
+var _undo_btn: Button
+var _mode_btn: Button
+var _diff_btn: Button
 
 # Logical square -> Piece3D node.
 var _pieces: Dictionary = {}
@@ -25,22 +33,42 @@ var _pieces: Dictionary = {}
 # Selection / input state.
 var _selected: Vector2i = INVALID
 var _legal_targets: Array[ChessMove] = []
-var _busy: bool = false      # true while an animation/AI turn is running
+var _busy: bool = false          # true while an animation / AI turn runs
 var _game_over: bool = false
+
+# Press/drag tracking.
+var _press_active: bool = false
+var _press_pos: Vector2 = Vector2.ZERO
+var _press_sq: Vector2i = INVALID
+var _maybe_drag: Piece3D = null
+var _dragging: bool = false
+var _drag_from: Vector2i = INVALID
+var _drag_piece: Piece3D = null
 
 
 func _ready() -> void:
 	_build_environment()
 	_build_board()
+	_build_ui_overlays()
 	_build_hud()
 
-	# React to logic events for the HUD.
 	Game.turn_changed.connect(_on_turn_changed)
 	Game.check.connect(_on_check)
 	Game.game_over.connect(_on_game_over)
+	_overlay.rematch_requested.connect(_new_game)
 
 	_spawn_all_pieces()
-	_on_turn_changed(Game.side_to_move())
+	_update_last_move_highlight()
+	_update_turn_label()
+	_refresh_option_buttons()
+
+	# The Game autoload may have resumed a finished or AI-to-move game.
+	await get_tree().process_frame
+	_check_initial_over()
+	if not _game_over:
+		_busy = true
+		await _maybe_ai_turn()
+		_busy = false
 
 
 # ----------------------------------------------------------------------------
@@ -69,11 +97,9 @@ func _build_environment() -> void:
 	_camera = Camera3D.new()
 	_camera.fov = 48
 	# KEEP_WIDTH so the full 8-wide board fits horizontally on tall phone screens
-	# (portrait viewports clip width under the default KEEP_HEIGHT). Framing
-	# verified to fit all board corners + tall pieces at 1080x1920.
+	# (portrait viewports clip width under the default KEEP_HEIGHT).
 	_camera.keep_aspect = Camera3D.KEEP_WIDTH
 	add_child(_camera)
-	# Position + look_at AFTER entering the tree so global_transform is valid.
 	_camera.position = Vector3(0, 11.0, 9.0)
 	_camera.look_at(Vector3.ZERO, Vector3.UP)
 
@@ -88,34 +114,67 @@ func _build_board() -> void:
 	add_child(_battle)
 
 
+func _build_ui_overlays() -> void:
+	_picker = PromotionPicker.new()
+	add_child(_picker)
+	_overlay = GameOverlay.new()
+	add_child(_overlay)
+
+
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 
-	var panel := MarginContainer.new()
-	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	panel.add_theme_constant_override("margin_left", 24)
-	panel.add_theme_constant_override("margin_right", 24)
-	panel.add_theme_constant_override("margin_top", 48)
-	# Let taps fall through empty HUD area to the board; only the Button captures.
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(panel)
-
-	var row := HBoxContainer.new()
-	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(row)
+	# Top: whose-turn / status.
+	var top := MarginContainer.new()
+	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	top.add_theme_constant_override("margin_top", 48)
+	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(top)
 
 	_status_label = Label.new()
-	_status_label.add_theme_font_size_override("font_size", 40)
-	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status_label.add_theme_font_size_override("font_size", 44)
 	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_child(_status_label)
+	top.add_child(_status_label)
 
-	var new_game := Button.new()
-	new_game.text = "New Game"
-	new_game.add_theme_font_size_override("font_size", 32)
-	new_game.pressed.connect(_on_new_game_pressed)
-	row.add_child(new_game)
+	# Bottom: controls (thumb-friendly).
+	var bottom := MarginContainer.new()
+	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom.add_theme_constant_override("margin_bottom", 56)
+	bottom.add_theme_constant_override("margin_left", 20)
+	bottom.add_theme_constant_override("margin_right", 20)
+	layer.add_child(bottom)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	bottom.add_child(row)
+
+	var new_btn := _make_hud_button("New Game")
+	new_btn.pressed.connect(_new_game)
+	row.add_child(new_btn)
+
+	_undo_btn = _make_hud_button("Undo")
+	_undo_btn.pressed.connect(_on_undo_pressed)
+	row.add_child(_undo_btn)
+
+	_mode_btn = _make_hud_button("vs AI")
+	_mode_btn.pressed.connect(_on_mode_pressed)
+	row.add_child(_mode_btn)
+
+	_diff_btn = _make_hud_button("Lvl")
+	_diff_btn.pressed.connect(_on_difficulty_pressed)
+	row.add_child(_diff_btn)
+
+
+func _make_hud_button(text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_size_override("font_size", 30)
+	b.custom_minimum_size = Vector2(0, 88)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return b
 
 
 # ----------------------------------------------------------------------------
@@ -124,7 +183,8 @@ func _build_hud() -> void:
 
 func _spawn_all_pieces() -> void:
 	for c in _pieces.values():
-		c.queue_free()
+		if is_instance_valid(c):
+			c.queue_free()
 	_pieces.clear()
 
 	for file in range(8):
@@ -133,8 +193,7 @@ func _spawn_all_pieces() -> void:
 			var col := Game.board.piece_color_at(sq)
 			if col == -1:
 				continue
-			var type := Game.board.piece_type_at(sq)
-			_spawn_piece(col, type, sq)
+			_spawn_piece(col, Game.board.piece_type_at(sq), sq)
 
 
 func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
@@ -152,55 +211,96 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _busy or _game_over:
 		return
-
-	var screen_pos := Vector2.INF
-	if event is InputEventScreenTouch and event.pressed:
-		screen_pos = event.position
-	elif event is InputEventMouseButton and event.pressed \
-			and event.button_index == MOUSE_BUTTON_LEFT:
-		screen_pos = event.position
-	if screen_pos == Vector2.INF:
+	if _picker.is_showing() or _overlay.is_result_shown():
 		return
 
-	var sq := _pick_square(screen_pos)
-	if sq != INVALID:
-		_handle_tap(sq)
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			_on_press(event.position)
+		else:
+			_on_release(event.position)
+	elif event is InputEventScreenDrag:
+		_on_motion(event.position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_on_press(event.position)
+		else:
+			_on_release(event.position)
+	elif event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_LEFT):
+		_on_motion(event.position)
 
 
-## Intersect the camera ray with the board plane (y = 0) and map to a square.
-func _pick_square(screen_pos: Vector2) -> Vector2i:
-	var origin := _camera.project_ray_origin(screen_pos)
-	var dir := _camera.project_ray_normal(screen_pos)
+func _on_press(pos: Vector2) -> void:
+	if not Game.is_human_turn():
+		_press_active = false
+		return
+	_press_active = true
+	_press_pos = pos
+	_press_sq = _pick_square(pos)
+	_maybe_drag = null
+	if _press_sq != INVALID and Game.board.piece_color_at(_press_sq) == Game.side_to_move():
+		_maybe_drag = _pieces.get(_press_sq)
+
+
+func _on_motion(pos: Vector2) -> void:
+	if not _press_active:
+		return
+	if _dragging:
+		_update_drag(pos)
+	elif _maybe_drag != null and pos.distance_to(_press_pos) > DRAG_THRESHOLD:
+		_begin_drag()
+		_update_drag(pos)
+
+
+func _on_release(pos: Vector2) -> void:
+	if not _press_active:
+		return
+	_press_active = false
+	if _dragging:
+		await _end_drag(pos)
+	else:
+		await _handle_tap(_pick_square(pos))
+
+
+## Intersect the camera ray with the board plane (y = 0); return the world hit.
+func _pick_world(pos: Vector2) -> Vector3:
+	var origin := _camera.project_ray_origin(pos)
+	var dir := _camera.project_ray_normal(pos)
 	if absf(dir.y) < 0.0001:
-		return INVALID
+		return Vector3.INF
 	var t := -origin.y / dir.y
 	if t < 0:
+		return Vector3.INF
+	return origin + dir * t
+
+
+func _pick_square(pos: Vector2) -> Vector2i:
+	var w := _pick_world(pos)
+	if w == Vector3.INF:
 		return INVALID
-	var hit := origin + dir * t
-	return _board.world_to_board(hit)
+	return _board.world_to_board(w)
 
 
 # ----------------------------------------------------------------------------
-# Selection + move flow
+# Tap flow
 # ----------------------------------------------------------------------------
 
 func _handle_tap(sq: Vector2i) -> void:
 	if not Game.is_human_turn():
 		return
-
 	if _selected == INVALID:
 		_try_select(sq)
 		return
+	if sq == _selected:
+		_clear_selection()
+		return
 
-	# A piece is already selected.
-	var move := _find_move_to(sq)
+	var move := await _resolve_move(sq)
 	if move != null:
 		_board.clear_highlights()
 		_selected = INVALID
 		_legal_targets = []
 		await _run_turn(move)
-	elif sq == _selected:
-		_clear_selection()
 	elif Game.board.piece_color_at(sq) == Game.side_to_move():
 		_try_select(sq)
 	else:
@@ -215,11 +315,7 @@ func _try_select(sq: Vector2i) -> void:
 	if _legal_targets.is_empty():
 		_selected = INVALID
 		return
-	var target_squares: Array[Vector2i] = []
-	for m in _legal_targets:
-		if not target_squares.has(m.to):
-			target_squares.append(m.to)
-	_board.show_selection(sq, target_squares)
+	_board.show_moves(sq, _legal_targets)
 
 
 func _clear_selection() -> void:
@@ -228,42 +324,107 @@ func _clear_selection() -> void:
 	_board.clear_highlights()
 
 
-## Find a legal move from the current selection to `sq`. Defaults promotions to
-## a queen (a promotion picker UI comes later — see docs/ROADMAP.md).
-func _find_move_to(sq: Vector2i) -> ChessMove:
-	var fallback: ChessMove = null
+# ----------------------------------------------------------------------------
+# Drag flow
+# ----------------------------------------------------------------------------
+
+func _begin_drag() -> void:
+	_clear_selection()
+	_dragging = true
+	_drag_from = _press_sq
+	_drag_piece = _maybe_drag
+	_legal_targets = Game.legal_moves_from(_drag_from)
+	_board.show_moves(_drag_from, _legal_targets)
+
+
+func _update_drag(pos: Vector2) -> void:
+	if _drag_piece == null or not is_instance_valid(_drag_piece):
+		return
+	var w := _pick_world(pos)
+	if w != Vector3.INF:
+		_drag_piece.position = Vector3(w.x, DRAG_LIFT, w.z)
+
+
+func _end_drag(pos: Vector2) -> void:
+	_dragging = false
+	_board.clear_highlights()
+	var target := _pick_square(pos)
+	var move: ChessMove = null
+	if target != INVALID:
+		move = await _resolve_move(target)
+
+	if move != null:
+		# Snap to the origin so the move animates cleanly from the source square.
+		if is_instance_valid(_drag_piece):
+			_drag_piece.position = _board.board_to_world(_drag_from)
+		_drag_piece = null
+		_legal_targets = []
+		await _run_turn(move)
+	else:
+		if is_instance_valid(_drag_piece):
+			await _glide(_drag_piece, _board.board_to_world(_drag_from))
+		_drag_piece = null
+		_legal_targets = []
+
+
+## Pick the concrete move to a target square, prompting for a promotion piece
+## when the destination offers promotion choices.
+func _resolve_move(target_sq: Vector2i) -> ChessMove:
+	var matches: Array[ChessMove] = []
 	for m in _legal_targets:
-		if m.to == sq:
-			if m.promotion == ChessTypes.Piece.QUEEN:
-				return m
-			if m.promotion == -1:
-				return m
-			fallback = m
-	return fallback
+		if m.to == target_sq:
+			matches.append(m)
+	if matches.is_empty():
+		return null
+	if matches.size() == 1:
+		return matches[0]
+
+	var has_promo := false
+	for m in matches:
+		if m.promotion != -1:
+			has_promo = true
+			break
+	if not has_promo:
+		return matches[0]
+
+	var choice: int = await _picker.pick(Game.side_to_move())
+	for m in matches:
+		if m.promotion == choice:
+			return m
+	return matches[0]
 
 
-## Run a full turn: the given move, then (if applicable) the AI's reply.
+# ----------------------------------------------------------------------------
+# Turn sequencing
+# ----------------------------------------------------------------------------
+
 func _run_turn(move: ChessMove) -> void:
 	_busy = true
 	await _perform_move(move)
-
-	if not _game_over and Game.vs_ai and Game.side_to_move() == Game.ai_color:
-		await get_tree().create_timer(0.25).timeout
-		var ai_move := Game.request_ai_move()
-		if ai_move != null:
-			await _perform_move(ai_move)
-
+	await _maybe_ai_turn()
 	_busy = false
 
 
-## Animate + commit a single move, keeping the 3D piece map in sync with logic.
+## Let the AI reply while it is its turn (normally once; a while-loop also covers
+## resume/undo edge cases where the AI is on move).
+func _maybe_ai_turn() -> void:
+	while not _game_over and Game.vs_ai and Game.side_to_move() == Game.ai_color:
+		await get_tree().create_timer(0.2).timeout
+		if _game_over:
+			break
+		var ai_move := await _ai_choose()
+		if ai_move == null:
+			break
+		await _perform_move(ai_move)
+
+
+## Animate + commit one move, keeping the square -> piece map in sync with logic.
 func _perform_move(move: ChessMove) -> void:
 	var mover: Piece3D = _pieces.get(move.from)
 	var captured: Piece3D = null
 	if move.is_capture:
 		captured = _pieces.get(move.captured_square)
 
-	# Capture => play the battle, then remove the loser.
 	if captured != null and mover != null:
 		await _battle.play_capture(mover, captured, mover.piece_type, captured.piece_type)
 		_pieces.erase(move.captured_square)
@@ -272,7 +433,6 @@ func _perform_move(move: ChessMove) -> void:
 	if mover != null:
 		await _glide(mover, _board.board_to_world(move.to))
 
-	# Update the square -> piece map.
 	_pieces.erase(move.from)
 	if move.captured_square != move.to:
 		_pieces.erase(move.captured_square)
@@ -286,11 +446,10 @@ func _perform_move(move: ChessMove) -> void:
 	if move.promotion != -1 and mover != null:
 		mover.promote_to(move.promotion)
 
-	# Commit to the authoritative game state (emits turn_changed / check / game_over).
 	Game.apply(move)
+	_board.set_last_move(move.from, move.to)
 
 
-## Slide the two involved rooks when the king castles.
 func _relocate_castled_rook(move: ChessMove) -> void:
 	var rank := move.to.y
 	var rook_from: Vector2i
@@ -312,28 +471,133 @@ func _relocate_castled_rook(move: ChessMove) -> void:
 
 
 func _glide(piece: Piece3D, to_pos: Vector3) -> void:
+	if not is_instance_valid(piece):
+		return
 	var tween := create_tween()
 	tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	# A little hop so pieces feel weighty rather than sliding on ice.
 	tween.tween_property(piece, "position", to_pos + Vector3(0, 0.35, 0), GLIDE_TIME * 0.5)
 	tween.tween_property(piece, "position", to_pos, GLIDE_TIME * 0.5)
 	await tween.finished
 
 
 # ----------------------------------------------------------------------------
-# HUD / signal reactions
+# AI (threaded so the UI never freezes)
 # ----------------------------------------------------------------------------
 
-func _on_turn_changed(side_to_move: int) -> void:
+func _ai_choose() -> ChessMove:
+	var holder: Array = [null]
+	var thread := Thread.new()
+	thread.start(_ai_worker.bind(Game.board, Game.ai, _ai_budget(), holder))
+	while thread.is_alive():
+		await get_tree().process_frame
+	thread.wait_to_finish()
+	return holder[0]
+
+
+func _ai_worker(brd: ChessBoard, ai: ChessAI, budget: int, holder: Array) -> void:
+	holder[0] = ai.choose_move_timed(brd, budget)
+
+
+func _ai_budget() -> int:
+	match Game.difficulty:
+		0: return 150
+		1: return 400
+		2: return 900
+		3: return 1800
+	return 900
+
+
+# ----------------------------------------------------------------------------
+# HUD actions
+# ----------------------------------------------------------------------------
+
+func _new_game() -> void:
+	_busy = false
+	_game_over = false
+	_overlay.hide_result()
+	_clear_selection()
+	_board.clear_last_move()
+	Game.start_new_game()
+	_spawn_all_pieces()
+	_update_turn_label()
+	_refresh_option_buttons()
+	_busy = true
+	await _maybe_ai_turn()
+	_busy = false
+
+
+func _on_undo_pressed() -> void:
+	if _busy or _dragging:
+		return
+	_game_over = false
+	_overlay.hide_result()
+	_clear_selection()
+	if Game.undo():
+		_spawn_all_pieces()
+		_update_last_move_highlight()
+		_update_turn_label()
+		_refresh_option_buttons()
+		_busy = true
+		await _maybe_ai_turn()
+		_busy = false
+
+
+func _on_mode_pressed() -> void:
+	if _busy:
+		return
+	Game.vs_ai = not Game.vs_ai
+	Game.save_now()
+	_refresh_option_buttons()
+	if not _game_over:
+		_busy = true
+		await _maybe_ai_turn()
+		_busy = false
+
+
+func _on_difficulty_pressed() -> void:
+	Game.difficulty = (Game.difficulty + 1) % 4
+	Game.save_now()
+	_refresh_option_buttons()
+
+
+func _refresh_option_buttons() -> void:
+	if _mode_btn:
+		_mode_btn.text = "vs AI" if Game.vs_ai else "2 Players"
+	if _diff_btn:
+		_diff_btn.text = "Lvl %d" % (Game.difficulty + 1)
+		_diff_btn.disabled = not Game.vs_ai
+	if _undo_btn:
+		_undo_btn.disabled = not Game.can_undo()
+
+
+func _update_last_move_highlight() -> void:
+	if Game.move_history.is_empty():
+		_board.clear_last_move()
+	else:
+		var last: ChessMove = Game.move_history[-1]
+		_board.set_last_move(last.from, last.to)
+
+
+# ----------------------------------------------------------------------------
+# Signal reactions
+# ----------------------------------------------------------------------------
+
+func _on_turn_changed(_side: int) -> void:
+	_update_turn_label()
+	_refresh_option_buttons()
+
+
+func _update_turn_label() -> void:
 	if _game_over:
 		return
-	var who := "White" if side_to_move == ChessTypes.PieceColor.WHITE else "Black"
+	var who := "White" if Game.side_to_move() == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s to move" % who
 
 
 func _on_check(side_in_check: int) -> void:
+	_overlay.pulse_check()
 	var who := "White" if side_in_check == ChessTypes.PieceColor.WHITE else "Black"
-	_status_label.text = "%s to move — Check!" % who
+	_status_label.text = "%s — Check!" % who
 
 
 func _on_game_over(result: String) -> void:
@@ -342,16 +606,19 @@ func _on_game_over(result: String) -> void:
 	match result:
 		"white":
 			_status_label.text = "Checkmate — White wins!"
+			_overlay.show_result("Checkmate", "White wins")
 		"black":
 			_status_label.text = "Checkmate — Black wins!"
+			_overlay.show_result("Checkmate", "Black wins")
 		_:
 			_status_label.text = "Draw"
+			_overlay.show_result("Draw", "It's a stalemate")
 
 
-func _on_new_game_pressed() -> void:
-	_busy = false
-	_game_over = false
-	_clear_selection()
-	Game.start_new_game()
-	_spawn_all_pieces()
-	_on_turn_changed(Game.side_to_move())
+func _check_initial_over() -> void:
+	var st := Game.status()
+	if st == "checkmate":
+		var stm := Game.side_to_move()
+		_on_game_over("black" if stm == ChessTypes.PieceColor.WHITE else "white")
+	elif st == "stalemate" or st == "draw":
+		_on_game_over("draw")

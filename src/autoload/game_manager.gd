@@ -2,10 +2,10 @@ extends Node
 ## GameManager — the single source of truth for game logic.
 ##
 ## Registered as the autoload singleton "Game" (see project.godot). It owns the
-## ChessBoard, drives the AI, and emits informational signals that the view layer
-## (src/main.gd) and any HUD listen to. It deliberately knows NOTHING about 3D,
-## meshes or animation — that separation keeps the rules engine testable and lets
-## us swap the presentation later without touching game logic.
+## ChessBoard, drives the AI, persists/restores the game, and emits informational
+## signals that the view layer (src/main.gd) and HUD listen to. It knows NOTHING
+## about 3D, meshes or animation — that separation keeps the rules engine testable
+## and lets us swap the presentation later without touching game logic.
 class_name GameManager
 
 # --- Signals (contract shared with the whole codebase) ---
@@ -18,7 +18,7 @@ signal game_over(result: String) # "white" | "black" | "draw"
 # --- Configuration ---
 var vs_ai: bool = true
 var ai_color: int = ChessTypes.PieceColor.BLACK
-var difficulty: int = 2 # 0..3 -> search depth in ChessAI
+var difficulty: int = 2 # 0..3 -> time/depth caps in ChessAI
 
 # --- State ---
 var board: ChessBoard
@@ -27,13 +27,19 @@ var move_history: Array[ChessMove] = []
 
 
 func _ready() -> void:
-	# Start a game immediately so the scene has something to render on launch.
-	start_new_game()
+	# Resume the last game if one was saved; otherwise start fresh.
+	var state: Dictionary = SaveGame.load_state()
+	var history: PackedStringArray = state.get("history", PackedStringArray())
+	if not state.is_empty() and history.size() > 0:
+		load_from_uci(history, state.get("meta", {}))
+	else:
+		start_new_game()
 
 
 func start_new_game() -> void:
 	board = ChessBoard.new_standard()
 	move_history.clear()
+	_autosave()
 	turn_changed.emit(board.side_to_move())
 
 
@@ -62,14 +68,15 @@ func is_human_turn() -> bool:
 	return board.side_to_move() != ai_color
 
 
-## Ask the engine for the AI's choice in the current position (may be null).
+## Blocking AI pick (kept for tests/back-compat). Prefer the threaded path in the
+## view layer, which calls ai.choose_move_timed off the main thread.
 func request_ai_move() -> ChessMove:
 	return ai.choose_move(board, difficulty)
 
 
-## Commit a move to the game state and broadcast what happened.
-## The view layer is expected to have already validated the move came from
-## legal_moves_* and to have played any capture animation before calling this.
+## Commit a move to the game state and broadcast what happened. The view layer is
+## expected to have validated the move (from legal_moves_*) and played any capture
+## animation before calling this.
 func apply(move: ChessMove) -> void:
 	# Read the captured piece BEFORE mutating the board.
 	if move.is_capture:
@@ -78,6 +85,7 @@ func apply(move: ChessMove) -> void:
 
 	board.make_move(move)
 	move_history.append(move)
+	_autosave()
 	move_made.emit(move)
 
 	var stm: int = board.side_to_move()
@@ -86,7 +94,6 @@ func apply(move: ChessMove) -> void:
 	var status: String = board.status()
 	match status:
 		"checkmate":
-			# The side to move has been mated; the other side wins.
 			var winner: String = "black" if stm == ChessTypes.PieceColor.WHITE else "white"
 			game_over.emit(winner)
 		"stalemate", "draw":
@@ -94,3 +101,110 @@ func apply(move: ChessMove) -> void:
 		_:
 			if board.is_in_check(stm):
 				check.emit(stm)
+
+
+## Current game status string ("ongoing"/"checkmate"/"stalemate"/"draw").
+func status() -> String:
+	return board.status()
+
+
+# ----------------------------------------------------------------------------
+# Undo
+# ----------------------------------------------------------------------------
+
+func can_undo() -> bool:
+	return not move_history.is_empty()
+
+
+## Undo the last move. Against the AI this reverts a full round (the AI's reply
+## and the player's move) so control returns to the human at their prior choice.
+func undo() -> bool:
+	if move_history.is_empty():
+		return false
+	_undo_ply()
+	if vs_ai and not move_history.is_empty() and board.side_to_move() == ai_color:
+		_undo_ply()
+	_autosave()
+	turn_changed.emit(board.side_to_move())
+	return true
+
+
+func _undo_ply() -> void:
+	if move_history.is_empty():
+		return
+	board._unmake_move()
+	move_history.pop_back()
+
+
+# ----------------------------------------------------------------------------
+# Persistence (save / resume)
+# ----------------------------------------------------------------------------
+
+func history_uci() -> PackedStringArray:
+	var out := PackedStringArray()
+	for m in move_history:
+		out.append(m.to_uci())
+	return out
+
+
+## Force a save of the current game (call after changing options).
+func save_now() -> void:
+	_autosave()
+
+
+func _autosave() -> void:
+	if board == null:
+		return
+	SaveGame.save(history_uci(), _meta())
+
+
+func _meta() -> Dictionary:
+	return {
+		"vs_ai": vs_ai,
+		"difficulty": difficulty,
+		"ai_color": ai_color,
+		"fen": board.to_fen() if board else "",
+	}
+
+
+## Rebuild a game by replaying a UCI move list from the standard start position.
+## Each UCI string is matched to a legal move so full flags (capture/castle/
+## en passant/promotion) are recovered, which also repopulates the undo stack.
+func load_from_uci(history: PackedStringArray, meta: Dictionary) -> void:
+	board = ChessBoard.new_standard()
+	move_history.clear()
+	for uci in history:
+		var mv: ChessMove = _match_uci(uci)
+		if mv == null:
+			break # corrupt/illegal entry — stop and keep what replayed cleanly
+		board.make_move(mv)
+		move_history.append(mv)
+
+	vs_ai = bool(meta.get("vs_ai", vs_ai))
+	difficulty = int(meta.get("difficulty", difficulty))
+	ai_color = int(meta.get("ai_color", ai_color))
+	turn_changed.emit(board.side_to_move())
+
+
+func _match_uci(uci: String) -> ChessMove:
+	if uci.length() < 4:
+		return null
+	var from := _sq_from_str(uci.substr(0, 2))
+	var to := _sq_from_str(uci.substr(2, 2))
+	var promo := -1
+	if uci.length() >= 5:
+		match uci.substr(4, 1):
+			"q": promo = ChessTypes.Piece.QUEEN
+			"r": promo = ChessTypes.Piece.ROOK
+			"b": promo = ChessTypes.Piece.BISHOP
+			"n": promo = ChessTypes.Piece.KNIGHT
+	for m in board.generate_legal_moves():
+		if m.from == from and m.to == to and m.promotion == promo:
+			return m
+	return null
+
+
+func _sq_from_str(s: String) -> Vector2i:
+	var f := s.unicode_at(0) - "a".unicode_at(0)
+	var r := s.unicode_at(1) - "1".unicode_at(0)
+	return Vector2i(f, r)

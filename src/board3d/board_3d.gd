@@ -87,11 +87,69 @@ func world_to_board(p: Vector3) -> Vector2i:
 
 
 ## Highlight the selected square plus its legal target squares.
+## Kept for backwards compatibility; main.gd now prefers show_moves().
 func show_selection(selected: Vector2i, targets: Array) -> void:
 	clear_highlights()
-	_spawn_marker(selected, Color(0.20, 0.60, 1.00, 0.85), 0.46, 0.03)
+	_spawn_tile_glow(selected, SELECT_COLOR)
 	for t in targets:
-		_spawn_marker(t, Color(0.25, 1.00, 0.45, 0.75), 0.18, 0.04)
+		_spawn_dot(t, MOVE_COLOR)
+
+
+## Rich legal-move display for a selected piece.
+## `moves` is an Array[ChessMove]. Draws a glowing tile under the selected
+## square, then one marker per distinct target square:
+##   - quiet move  -> small flat dot
+##   - capture     -> hollow ring (torus)
+##   - castle      -> ring + inner bar marker
+##   - en passant  -> ring + dot marker
+## De-duplicates by target square; if ANY move to a square is a capture, the
+## capture ring wins so the player always sees the threat.
+func show_moves(selected: Vector2i, moves: Array) -> void:
+	clear_highlights()
+	_spawn_tile_glow(selected, SELECT_COLOR)
+
+	# Aggregate move kinds per target square (promotions share a square).
+	var kinds := {}  # Vector2i -> {"capture": bool, "castle": bool, "en_passant": bool}
+	for m in moves:
+		var to: Vector2i = m.to
+		var entry: Dictionary = kinds.get(to, {"capture": false, "castle": false, "en_passant": false})
+		if m.is_capture:
+			entry["capture"] = true
+		if m.is_castle:
+			entry["castle"] = true
+		if m.is_en_passant:
+			entry["en_passant"] = true
+		kinds[to] = entry
+
+	for sq in kinds:
+		var e: Dictionary = kinds[sq]
+		if e["en_passant"]:
+			# En passant is a capture with an empty target square: ring + accent dot.
+			_spawn_ring(sq, ENPASSANT_COLOR)
+			_spawn_dot(sq, ENPASSANT_COLOR)
+		elif e["capture"]:
+			_spawn_ring(sq, CAPTURE_COLOR)
+		elif e["castle"]:
+			# Castle destination: ring plus a small bar to distinguish it.
+			_spawn_ring(sq, CASTLE_COLOR)
+			_spawn_bar(sq, CASTLE_COLOR)
+		else:
+			_spawn_dot(sq, MOVE_COLOR)
+
+
+## Persistent subtle highlight of the last move's from/to squares.
+## Lives in a separate layer that clear_highlights() does not touch, so it
+## stays visible across turns. Replaces any previous last-move highlight.
+func set_last_move(from: Vector2i, to: Vector2i) -> void:
+	clear_last_move()
+	_spawn_tile_glow(from, LASTMOVE_COLOR, _last_move)
+	_spawn_tile_glow(to, LASTMOVE_COLOR, _last_move)
+
+
+func clear_last_move() -> void:
+	if _last_move:
+		for c in _last_move.get_children():
+			c.queue_free()
 
 
 func clear_highlights() -> void:
@@ -100,19 +158,64 @@ func clear_highlights() -> void:
 			c.queue_free()
 
 
-func _spawn_marker(sq: Vector2i, col: Color, radius: float, height: float) -> void:
-	var mi := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = radius
-	cyl.bottom_radius = radius
-	cyl.height = height
-	mi.mesh = cyl
+# --- Marker builders -------------------------------------------------------
+
+func _emissive_material(col: Color, energy: float = 0.8) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = col
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.emission_enabled = true
 	mat.emission = Color(col.r, col.g, col.b)
-	mat.emission_energy_multiplier = 0.7
-	mi.material_override = mat
-	mi.position = board_to_world(sq) + Vector3(0, 0.06, 0)
+	mat.emission_energy_multiplier = energy
+	# Read on both light and dark tiles regardless of scene lighting.
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	return mat
+
+
+## Soft glowing overlay covering (most of) a whole tile.
+func _spawn_tile_glow(sq: Vector2i, col: Color, layer: Node3D = _highlights) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(TILE * 0.94, 0.02, TILE * 0.94)
+	mi.mesh = bm
+	mi.material_override = _emissive_material(col, 0.6)
+	mi.position = board_to_world(sq) + Vector3(0, 0.055, 0)
+	layer.add_child(mi)
+
+
+## Small flat dot marking a quiet move.
+func _spawn_dot(sq: Vector2i, col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.16
+	cyl.bottom_radius = 0.16
+	cyl.height = 0.04
+	mi.mesh = cyl
+	mi.material_override = _emissive_material(col, 0.9)
+	mi.position = board_to_world(sq) + Vector3(0, 0.07, 0)
+	_highlights.add_child(mi)
+
+
+## Hollow ring marking a capture.
+func _spawn_ring(sq: Vector2i, col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.34
+	tm.outer_radius = 0.46
+	tm.rings = 24
+	tm.ring_segments = 12
+	mi.mesh = tm
+	mi.material_override = _emissive_material(col, 0.9)
+	mi.position = board_to_world(sq) + Vector3(0, 0.07, 0)
+	_highlights.add_child(mi)
+
+
+## Small flat bar used as a distinguishing accent (castle marker).
+func _spawn_bar(sq: Vector2i, col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.42, 0.04, 0.12)
+	mi.mesh = bm
+	mi.material_override = _emissive_material(col, 1.0)
+	mi.position = board_to_world(sq) + Vector3(0, 0.08, 0)
 	_highlights.add_child(mi)
