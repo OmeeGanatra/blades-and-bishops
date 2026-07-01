@@ -1,14 +1,37 @@
 class_name ChessAI
 extends RefCounted
 
-## Negamax + alpha-beta search with material and simple piece-square evaluation.
-## difficulty 0..3 maps to search depth 1..4.
+## Negamax + alpha-beta search with iterative deepening, a wall-clock time
+## budget, capture-first move ordering and a quiescence search, plus material
+## and simple piece-square evaluation.
 ##
 ## The engine never returns an illegal move: it selects only from
 ## board.generate_legal_moves(). If there are no legal moves it returns null.
+##
+## THREAD-SAFETY: the search only touches the passed-in board (via balanced
+## make_move / _unmake_move) and function-local state. It writes NO instance,
+## global or SceneTree state and touches no nodes, so it is safe to run on a
+## background Thread. Every recursive frame guarantees that each make_move is
+## matched by exactly one _unmake_move before it returns -- including on the
+## time-budget early-out -- so the board is always left exactly as received.
 
 const _INF: int = 1_000_000
 const _MATE: int = 900_000
+
+# Hard ceiling for the quiescence (capture-only) search so a long capture
+# sequence cannot recurse without bound.
+const _MAX_QUIESCENCE_PLY: int = 8
+
+# Per-difficulty caps for choose_move(). These are UPPER bounds: iterative
+# deepening exits as soon as either the millisecond budget or the depth cap is
+# hit, so easy levels stay snappy and hard levels think longer.
+# [max_millis, max_depth]
+const _DIFFICULTY_CAPS: Array = [
+	[150, 3],    # 0: easiest
+	[400, 4],    # 1
+	[900, 5],    # 2
+	[1800, 6],   # 3: hardest
+]
 
 # Material values in centipawns, indexed by ChessTypes.Piece.
 const _VALUES: Array = [100, 320, 330, 500, 900, 20000]

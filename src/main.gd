@@ -67,11 +67,15 @@ func _build_environment() -> void:
 	add_child(sun)
 
 	_camera = Camera3D.new()
-	_camera.fov = 50
+	_camera.fov = 48
+	# KEEP_WIDTH so the full 8-wide board fits horizontally on tall phone screens
+	# (portrait viewports clip width under the default KEEP_HEIGHT). Framing
+	# verified to fit all board corners + tall pieces at 1080x1920.
+	_camera.keep_aspect = Camera3D.KEEP_WIDTH
 	add_child(_camera)
 	# Position + look_at AFTER entering the tree so global_transform is valid.
-	_camera.position = Vector3(0, 8.2, 8.6)
-	_camera.look_at(Vector3(0, 0, 0.4), Vector3.UP)
+	_camera.position = Vector3(0, 11.0, 9.0)
+	_camera.look_at(Vector3.ZERO, Vector3.UP)
 
 
 func _build_board() -> void:

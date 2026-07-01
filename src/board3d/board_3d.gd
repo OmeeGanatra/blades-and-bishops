@@ -14,7 +14,17 @@ const TILE: float = 1.0
 const LIGHT_SQUARE := Color(0.92, 0.86, 0.72)
 const DARK_SQUARE := Color(0.36, 0.24, 0.16)
 
+const SELECT_COLOR := Color(0.20, 0.60, 1.00, 0.55)
+const MOVE_COLOR := Color(0.25, 1.00, 0.45, 0.80)
+const CAPTURE_COLOR := Color(1.00, 0.32, 0.24, 0.85)
+const CASTLE_COLOR := Color(0.85, 0.65, 1.00, 0.85)
+const ENPASSANT_COLOR := Color(1.00, 0.80, 0.20, 0.85)
+const LASTMOVE_COLOR := Color(1.00, 0.85, 0.35, 0.30)
+
+## Transient layer: selection + legal-move markers. Wiped by clear_highlights().
 var _highlights: Node3D
+## Persistent layer: last-move from/to highlight. NOT wiped by clear_highlights().
+var _last_move: Node3D
 
 
 func _ready() -> void:
@@ -23,6 +33,9 @@ func _ready() -> void:
 	_highlights = Node3D.new()
 	_highlights.name = "Highlights"
 	add_child(_highlights)
+	_last_move = Node3D.new()
+	_last_move.name = "LastMove"
+	add_child(_last_move)
 
 
 func _build_tiles() -> void:
