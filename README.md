@@ -9,9 +9,19 @@ choreographed 3D animation, in the spirit of Interplay's 1988 classic.
 
 ## Status
 
-**Milestone M0 — playable foundation.** The rules engine, a procedural 3D board
-with placeholder pieces, turn logic, an AI opponent, and a placeholder capture
-animation are in place. Real 3D models and fight choreography come next.
+**Milestone M1 — playable vs AI (placeholders).** On top of the M0 foundation:
+drag-and-drop **and** tap-to-move, a background-threaded iterative-deepening AI
+(no UI freeze) with 4 difficulty levels, a promotion picker, richer move
+highlights (dots/rings/castle/en-passant + last-move), game-over/rematch overlay,
+check pulse, undo, 2-player pass-and-play, and autosave/resume. Real 3D models and
+fight choreography (M2/M3) come next — pieces are still procedural placeholders.
+
+Run the engine + integration tests headless:
+
+```sh
+godot --headless --script src/chess/tests/run_tests.gd        # 25/25 rules/perft
+godot --headless --script src/chess/tests/m1_integration.gd   # 12/12 M1 logic
+```
 
 ## Getting started
 
