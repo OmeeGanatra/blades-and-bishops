@@ -8,6 +8,12 @@ extends Node3D
 ## Coordinate convention (matches the engine contract):
 ##   file 0..7 == a..h  -> world X
 ##   rank 0..7 == 1..8   -> world -Z  (so White's back rank sits toward +Z / the camera)
+##
+## VISUALS (M2 premium pass): tiles have real thickness and a slight top inset so
+## the board reads as a solid carved object; a refined chamfered rim frames it;
+## optional subtle coordinate labels (a..h / 1..8) ring the border. Everything
+## reuses a tiny fixed set of shared materials/meshes so the draw-call and node
+## budget stay mobile-friendly (64 tiles share 2 materials + 2 meshes).
 class_name Board3D
 
 const TILE: float = 1.0
@@ -21,15 +27,42 @@ const CASTLE_COLOR := Color(0.85, 0.65, 1.00, 0.85)
 const ENPASSANT_COLOR := Color(1.00, 0.80, 0.20, 0.85)
 const LASTMOVE_COLOR := Color(1.00, 0.85, 0.35, 0.30)
 
+# --- Premium look tuning ---------------------------------------------------
+## Tile slab thickness (world units). Top surface still sits at y=0.
+const TILE_THICKNESS: float = 0.18
+## Fraction of a tile the visible top inset covers (leaves a thin grout gutter).
+const TILE_INSET: float = 0.96
+## How far the frame rises above the board top surface.
+const FRAME_HEIGHT: float = 0.22
+## Radial width of the raised border around the 8x8 field.
+const FRAME_WIDTH: float = 0.55
+
+## Premium PBR-lite palette. Warm marble/ivory vs dark walnut/obsidian.
+const LIGHT_ALBEDO := Color(0.90, 0.85, 0.72)
+const DARK_ALBEDO := Color(0.16, 0.11, 0.08)
+const FRAME_ALBEDO := Color(0.22, 0.15, 0.10)
+const LABEL_COLOR := Color(0.86, 0.80, 0.66, 0.55)
+
+## Toggle the border coordinate labels (a..h / 1..8). Default ON, cheap.
+@export var show_coordinates: bool = true
+
 ## Transient layer: selection + legal-move markers. Wiped by clear_highlights().
 var _highlights: Node3D
 ## Persistent layer: last-move from/to highlight. NOT wiped by clear_highlights().
 var _last_move: Node3D
 
+# Shared resources (built once) so we never explode draw calls / material count.
+var _mat_light: StandardMaterial3D
+var _mat_dark: StandardMaterial3D
+var _tile_mesh: BoxMesh
+
 
 func _ready() -> void:
+	_build_shared_resources()
 	_build_tiles()
 	_build_frame()
+	if show_coordinates:
+		_build_coordinates()
 	_highlights = Node3D.new()
 	_highlights.name = "Highlights"
 	add_child(_highlights)
@@ -38,38 +71,132 @@ func _ready() -> void:
 	add_child(_last_move)
 
 
+func _build_shared_resources() -> void:
+	# Two premium tile materials, shared across all 64 tiles.
+	_mat_light = _premium_material(LIGHT_ALBEDO, 0.42, 0.12)
+	_mat_dark = _premium_material(DARK_ALBEDO, 0.34, 0.20)
+	# One shared inset-top slab mesh for every tile.
+	_tile_mesh = BoxMesh.new()
+	_tile_mesh.size = Vector3(TILE * TILE_INSET, TILE_THICKNESS, TILE * TILE_INSET)
+
+
+## Premium PBR-lite StandardMaterial3D: albedo + roughness + light metallic,
+## with a subtle rim/specular lift so the board catches light like real stone.
+func _premium_material(albedo: Color, roughness: float, metallic: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = albedo
+	mat.roughness = roughness
+	mat.metallic = metallic
+	mat.metallic_specular = 0.55
+	mat.rim_enabled = true
+	mat.rim = 0.25
+	mat.rim_tint = 0.4
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	return mat
+
+
 func _build_tiles() -> void:
-	var light := StandardMaterial3D.new()
-	light.albedo_color = LIGHT_SQUARE
-	light.roughness = 0.7
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = DARK_SQUARE
-	dark.roughness = 0.7
+	# Board field root keeps the hierarchy tidy; tiles share 2 mats + 1 mesh.
+	var field := Node3D.new()
+	field.name = "Tiles"
+	add_child(field)
 
 	for file in range(8):
 		for rank in range(8):
 			var mi := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(TILE, 0.1, TILE)
-			mi.mesh = bm
+			mi.mesh = _tile_mesh
 			# a1 (file 0, rank 0) is a dark square in standard chess.
-			mi.material_override = light if (file + rank) % 2 == 1 else dark
-			mi.position = board_to_world(Vector2i(file, rank)) - Vector3(0, 0.05, 0)
-			add_child(mi)
+			mi.material_override = _mat_light if (file + rank) % 2 == 1 else _mat_dark
+			# Slab hangs below the y=0 play surface; top face flush at y=0.
+			mi.position = board_to_world(Vector2i(file, rank)) - Vector3(0, TILE_THICKNESS * 0.5, 0)
+			field.add_child(mi)
 
 
 func _build_frame() -> void:
-	# A simple raised border so the board reads as an object, not a floating grid.
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.18, 0.12, 0.08)
-	mat.roughness = 0.6
+	# A refined raised rim in a complementary walnut material, with a chamfer.
+	# Built as four bars around the field so the centre stays open for tiles.
+	var mat := _premium_material(FRAME_ALBEDO, 0.38, 0.15)
+
+	var half := TILE * 4.0            # half the 8x8 field extent
+	var outer := half + FRAME_WIDTH   # outer edge of the rim
+	var span := outer * 2.0           # full outer footprint on one axis
+	# Frame slab spans from below the tiles up to just above the play surface.
+	var frame_y := -TILE_THICKNESS * 0.5 + FRAME_HEIGHT * 0.5 - TILE_THICKNESS * 0.5
+	var frame_h := TILE_THICKNESS + FRAME_HEIGHT
+
+	var frame := Node3D.new()
+	frame.name = "Frame"
+	add_child(frame)
+
+	# Long bars on +X / -X sides, then +Z / -Z sides (overlap at corners is fine).
+	var offset := half + FRAME_WIDTH * 0.5
+	_add_frame_bar(frame, mat, Vector3(FRAME_WIDTH, frame_h, span), Vector3(offset, frame_y, 0))
+	_add_frame_bar(frame, mat, Vector3(FRAME_WIDTH, frame_h, span), Vector3(-offset, frame_y, 0))
+	_add_frame_bar(frame, mat, Vector3(span, frame_h, FRAME_WIDTH), Vector3(0, frame_y, offset))
+	_add_frame_bar(frame, mat, Vector3(span, frame_h, FRAME_WIDTH), Vector3(0, frame_y, -offset))
+
+	# A thin chamfer lip that sits just inside the rim top, catching a highlight.
+	var lip_mat := _premium_material(FRAME_ALBEDO.lightened(0.12), 0.30, 0.20)
+	var lip_h := 0.04
+	var lip_y := -TILE_THICKNESS * 0.5 + FRAME_HEIGHT + lip_h * 0.5 - TILE_THICKNESS * 0.5
+	var lip_span := half * 2.0 + FRAME_WIDTH
+	var lip_off := half + FRAME_WIDTH * 0.25
+	var lw := FRAME_WIDTH * 0.5
+	_add_frame_bar(frame, lip_mat, Vector3(lw, lip_h, lip_span), Vector3(lip_off, lip_y, 0))
+	_add_frame_bar(frame, lip_mat, Vector3(lw, lip_h, lip_span), Vector3(-lip_off, lip_y, 0))
+	_add_frame_bar(frame, lip_mat, Vector3(lip_span, lip_h, lw), Vector3(0, lip_y, lip_off))
+	_add_frame_bar(frame, lip_mat, Vector3(lip_span, lip_h, lw), Vector3(0, lip_y, -lip_off))
+
+
+func _add_frame_bar(parent: Node3D, mat: StandardMaterial3D, size: Vector3, pos: Vector3) -> void:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(TILE * 8 + 0.6, 0.18, TILE * 8 + 0.6)
+	bm.size = size
 	mi.mesh = bm
 	mi.material_override = mat
-	mi.position = Vector3(0, -0.11, 0)
-	add_child(mi)
+	mi.position = pos
+	parent.add_child(mi)
+
+
+func _build_coordinates() -> void:
+	# Subtle rank/file labels around the border using Label3D (billboard-off so
+	# they stay engraved-flat on the rim). One tiny root; 32 lightweight labels.
+	var files := ["a", "b", "c", "d", "e", "f", "g", "h"]
+	var root := Node3D.new()
+	root.name = "Coordinates"
+	add_child(root)
+
+	var edge := TILE * 4.0 + FRAME_WIDTH * 0.5   # centre of the rim band
+	var y := -TILE_THICKNESS * 0.5 + FRAME_HEIGHT - TILE_THICKNESS * 0.5 + 0.01
+
+	# File letters along the near (-Z, White) and far (+Z) rim.
+	for file in range(8):
+		var x := (file - 3.5) * TILE
+		_add_label(root, files[file], Vector3(x, y, edge))
+		_add_label(root, files[file], Vector3(x, y, -edge))
+
+	# Rank numbers along the left (-X) and right (+X) rim.
+	for rank in range(8):
+		var z := -(rank - 3.5) * TILE
+		var num := str(rank + 1)
+		_add_label(root, num, Vector3(-edge, y, z))
+		_add_label(root, num, Vector3(edge, y, z))
+
+
+func _add_label(parent: Node3D, text: String, pos: Vector3) -> void:
+	var lbl := Label3D.new()
+	lbl.text = text
+	lbl.modulate = LABEL_COLOR
+	lbl.font_size = 48
+	lbl.pixel_size = 0.006
+	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	# Lay flat on the rim, reading from above.
+	lbl.rotation_degrees = Vector3(-90, 0, 0)
+	lbl.position = pos
+	lbl.no_depth_test = false
+	lbl.shaded = false
+	lbl.double_sided = true
+	parent.add_child(lbl)
 
 
 ## Logical square -> world position (centre of the tile, at board surface y=0).

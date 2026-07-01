@@ -170,22 +170,55 @@ res://assets/
 
 **Goal:** a polished, shippable first version with the *smallest* real-art footprint. Everything gameplay-critical works; visual richness is layered in after.
 
+**Character direction chosen: "Royal Court" combatants.** Ivory (White) vs. obsidian (Black) armies of
+actual *characters* — footsoldier pawn, mounted knight, robed wizard bishop, stone-golem rook,
+sorceress queen, armoured king. Per-character design, height ladder, silhouette notes, poly/texture
+budgets, and the exact per-piece animation clip list live in **`docs/CHARACTER_ART_BRIEF.md`** (the
+production-ready brief for an artist or an AI-3D tool). This supersedes the earlier "6 abstract meshes
++ material-swap colour" plan for the shipping look: real characters ship as **12 files**
+(`white_*`/`black_*`), because a footsoldier and a robed wizard are distinct silhouettes, not a
+recolour. (Material-swap remains the fallback strategy for cheap cosmetic variants and the abstract
+placeholder art.)
+
+**Interim art shipping now — procedural combatant placeholders.** `src/board3d/piece_3d.gd` builds a
+distinct, readable primitive combatant for every piece type from CSG/primitive meshes with the correct
+ivory/obsidian materials, origin, scale, and ~1-unit footprint. Paired with `BattleAnimator`'s
+tween-based "clash" (`src/board3d/battle_animator.gd`), **every move and every capture already reads
+and plays** with zero art dependency — the full turn + capture pipeline is testable today and the
+interim build is presentable.
+
+**Drop-in pipeline now in place.** Real character models slot in with **no code change**: export a
+`.glb` per `assets/models/README.md`, name it `res://assets/models/{color}_{type}.glb`, and `Piece3D`
+picks it up automatically (falls back to the procedural placeholder when a file is absent). See
+`assets/models/README.md` for the full drop-in contract (naming, `Node3D` root + `AnimationPlayer`
+named `anim`, scale/origin/facing, materials, poly/texture budgets, Godot 4.7 import notes).
+
 **Must-have for v1:**
-- **6 real piece meshes** (one theme — "Royal Court"), team colour via material swap. Commissioned or AI-base + cleanup.
-- **One shared albedo atlas**, two team materials (`team_white.tres`, `team_black.tres`).
+- **12 real character models** ("Royal Court") dropped into `res://assets/models/` per the brief +
+  README, replacing the procedural placeholders one file at a time.
 - **Board mesh** (64 tiles merged + rim) with one square material.
-- **Core animation clips per piece:** `idle`, `select`, `move_glide`, `attack_a`, `get_hit`, `death`. (These make every move and every capture read correctly and satisfy the Game signals.)
+- **Core animation clips per piece:** the shared `idle`, `select`, `move`, `hit`, `death`, `victory`
+  plus each piece's attack/death clips (see `docs/CHARACTER_ART_BRIEF.md`), driven by name from the
+  `AnimationPlayer` named `anim`. These satisfy the `BattleAnimator` descriptors and the Game signals.
 - **Blob/decal shadow** under pieces; one baked directional light.
 - ASTC + ETC2 compression configured; automatic LODs on knight/queen/king.
 
 **Can be placeholder / deferred past v1:**
-- `attack_b`, `victory` flourishes → start with `attack_a` reused and a simple king raise-arms; enrich later.
-- Tier 1/2 **special capture choreographies** → ship generic captures first (§3); the `(attacker,defender)` lookup table lands empty and is populated over time.
+- Procedural combatant placeholders themselves remain shippable if a given real model slips — the
+  build never blocks on art.
+- `victory` flourishes → start simple (king raise-sword); enrich later.
+- Tier 1/2 **special capture choreographies** → ship the per-attacker/per-defender clips first (§3);
+  the exact `(attacker,defender)` matchup table is populated over time.
 - **Second theme** ("Clockwork vs. Nature") → post-launch cosmetic pack (monetization).
 - Hand-painted / normal-mapped hero detail → later premium skin.
 - Full LOD set on cheap pieces → not needed.
 
-**Order of operations:** (1) primitives + stub clips in-engine so the integrator's capture sequencer and Game-signal wiring are testable **today**; (2) drop in the 6 real `.glb`s as they arrive, one at a time — drop-in compatible by the origin/scale/clip-name contract; (3) replace stub clips with real ones; (4) add VFX + `victory`; (5) special-capture table + second theme.
+**Order of operations:** (1) **done** — procedural combatant placeholders + tween clash in-engine so
+the capture sequencer and Game-signal wiring are testable today; (2) **done** — drop-in pipeline
+(`assets/models/README.md` + `Piece3D` auto-load) so real `.glb`s slot in with no code change;
+(3) drop in the 12 real character `.glb`s as they arrive, one at a time — drop-in compatible by the
+origin/scale/clip-name contract; (4) real clips supersede the tween placeholder per piece; (5) add
+VFX + richer `victory`; (6) special-capture matchup table + second theme.
 
 ---
 
@@ -198,7 +231,9 @@ res://assets/
 - **Pipeline:** Blender → single-`AnimationPlayer` `.glb` per piece → Godot 4.3 Advanced Import (shared external material, per-clip loop mode, mesh compression, auto-LOD); primitive/CSG placeholders with matching clip names until real art lands.
 - **Sourcing:** commission for owned canonical set + Kenney (CC0) for placeholders + paid-tier AI (Meshy/Tripo/Rodin) for concepting/variants + Sketchfab/Fab per-model-cleared only; maintain `LICENSES.md`.
 - **Perf:** ≤120k tris, <~80 draw calls, ASTC (+ETC2 fallback), baked directional light + blob-decal shadows, auto-LOD on heavy pieces; 60 fps mid-range target.
-- **MVP:** 6 meshes + board + 6 core clips + one theme; defer `attack_b`/`victory`, special-capture choreographies, and second theme.
+- **MVP:** "Royal Court" characters (12 real models via the drop-in pipeline) + board + core clips + one theme; procedural combatant placeholders ship as interim (nothing blocks on art); defer richer `victory`, special-capture matchup table, and second theme.
+
+**Character art & drop-in:** shipping direction and the production-ready per-piece brief live in `docs/CHARACTER_ART_BRIEF.md`; the exact model drop-in convention (naming `res://assets/models/{color}_{type}.glb`, `Node3D` root + `AnimationPlayer` named `anim`, scale/origin/facing, materials, poly/texture budgets, Godot 4.7 import) lives in `assets/models/README.md`. Real models slot in with **no code change** (`Piece3D` auto-loads them, falling back to procedural placeholders).
 
 **Contract dependencies:** relies on `ChessTypes` enums for indexing colour/type; animation triggers align to `Game` signals (`move_made`, `piece_captured`, `check`, `game_over`); does not author `project.godot`, `.tscn`, `GameManager`, or main UI (integrator-owned).
 

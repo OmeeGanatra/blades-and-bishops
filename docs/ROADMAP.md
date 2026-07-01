@@ -46,14 +46,19 @@ Key dependency: **the art pipeline (rigs + export conventions) must be stood up 
 - **Depends on:** M0.
 
 ## M2 — Real 3D art integration · Effort: **L**
-**Goal:** replace placeholders with final-quality 3D pieces and board, and **stand up the art pipeline** that M3 depends on.
-- [ ] Install Blender; lock modeling/rigging conventions (scale, origin, orientation to face rank 1, naming).
-- [ ] Define glTF export pipeline Blender→Godot (materials, bone naming, LODs, import presets).
-- [ ] Final piece models (6 types × 2 colors) + board + trays; PBR materials, mobile texture budgets.
-- [ ] Rigs on all pieces ready for animation (idle + locomotion baseline).
-- [ ] Swap placeholders for real assets behind the existing coordinate/scene API (no engine changes).
-- [ ] Performance pass: draw calls, texture memory, 60fps on reference devices with full board.
-- **Depends on:** M1; **produces the pipeline M3 requires.**
+**Goal:** stand up the drop-in art pipeline M3 depends on, ship procedural combatant placeholders as interim, then feed in final-quality character models.
+
+*Done this pass (drop-in pipeline + procedural combatants):*
+- [x] **Model drop-in convention** documented and wired: `res://assets/models/{color}_{type}.glb` (12 files), `Node3D` root + `AnimationPlayer` named `anim`, scale/origin/facing, materials, poly/texture budgets, Godot 4.7 import — `assets/models/README.md`. `Piece3D` auto-loads a matching `.glb` with **no code change**, falling back to placeholders.
+- [x] **Procedural combatant placeholders** for all 6 types × 2 colours (ivory/obsidian) shipping as interim — distinct readable silhouettes, correct origin/scale/footprint (`src/board3d/piece_3d.gd`); the full turn + capture pipeline is testable today via `BattleAnimator`'s tween clash.
+- [x] **Character art brief** authored for artist/AI-3D execution: per-piece character direction, height ladder, silhouettes, budgets, and the exact animation clip list (`docs/CHARACTER_ART_BRIEF.md`).
+
+*Remaining M2 art-production work (feeds M3):*
+- [ ] Install Blender; author the 12 final "Royal Court" character models to the brief (PBR-lite materials, mobile texture budgets).
+- [ ] Rig all pieces + author the required clip list (shared `idle`/`select`/`move`/`hit`/`death`/`victory` + per-piece attack/death clips) in the `AnimationPlayer` named `anim`.
+- [ ] Export + drop the `.glb`s into `res://assets/models/` (drop-in, no engine changes); board mesh + trays.
+- [ ] Performance pass: draw calls, texture memory, 60fps on reference devices with full board (32 real models).
+- **Depends on:** M1; **the drop-in pipeline (done) is what M3 requires; real rigged/animated models are the remaining feed into M3.**
 
 ## M3 — Battle-animation system + real clips · Effort: **XL**
 **Goal:** the spectacle pillar — every capture matchup plays a distinct, readable battle animation, driven by the `piece_captured` signal.

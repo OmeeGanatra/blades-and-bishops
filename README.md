@@ -9,12 +9,18 @@ choreographed 3D animation, in the spirit of Interplay's 1988 classic.
 
 ## Status
 
-**Milestone M1 — playable vs AI (placeholders).** On top of the M0 foundation:
-drag-and-drop **and** tap-to-move, a background-threaded iterative-deepening AI
-(no UI freeze) with 4 difficulty levels, a promotion picker, richer move
-highlights (dots/rings/castle/en-passant + last-move), game-over/rematch overlay,
-check pulse, undo, 2-player pass-and-play, and autosave/resume. Real 3D models and
-fight choreography (M2/M3) come next — pieces are still procedural placeholders.
+**Milestone M2 (in progress) — 3D art system.** On top of M1's playable game
+(drag+tap input, threaded AI, promotion picker, undo, save/resume, overlays):
+a **drop-in `.glb` model pipeline** (name a file `assets/models/white_knight.glb`
+and `Piece3D` uses it automatically, animation player included), **stylized
+procedural combatant placeholders** (mounted knight, golem rook, wizard bishop…),
+and a **premium board** with ivory/obsidian materials + coordinate labels. The art
+direction is **character combatants**; the remaining M2 work is producing the real
+rigged/animated character models (see [docs/CHARACTER_ART_BRIEF.md](docs/CHARACTER_ART_BRIEF.md)),
+which then feed the M3 battle-animation system.
+
+> After adding new `class_name` scripts, run `godot --headless --editor --quit-after 40`
+> once so Godot registers them before headless runs/tests.
 
 Run the engine + integration tests headless:
 

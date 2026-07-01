@@ -91,8 +91,16 @@ func _build_environment() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation = Vector3(deg_to_rad(-55), deg_to_rad(-40), 0)
 	sun.light_energy = 1.1
+	sun.light_color = Color(1.0, 0.97, 0.90) # warm key
 	sun.shadow_enabled = true
 	add_child(sun)
+
+	# Cool fill from the opposite side so the far face of pieces isn't crushed.
+	var fill := DirectionalLight3D.new()
+	fill.rotation = Vector3(deg_to_rad(-24), deg_to_rad(140), 0)
+	fill.light_energy = 0.35
+	fill.light_color = Color(0.82, 0.88, 1.0)
+	add_child(fill)
 
 	_camera = Camera3D.new()
 	_camera.fov = 48
