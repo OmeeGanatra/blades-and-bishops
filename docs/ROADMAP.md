@@ -78,7 +78,23 @@ Key dependency: **the art pipeline (rigs + export conventions) must be stood up 
 - [ ] Accessibility pass against the DESIGN checklist (colorblind, text scale, 44pt targets, reduced motion).
 - [ ] Daily puzzle (single) via `from_fen`; puzzle-complete flow.
 - [ ] Art-direction consistency pass on every screen; remove all debug/default theming.
-- **Depends on:** M3.
+- **Depends on:** M3. **Interleaves with the Coach workstream** (Coach panel/badges are part of the paid-feel polish; offline coach ships here).
+
+## Coach — coaching workstream (interleaves with M4) · Effort: **L**
+**Goal:** the "learn from your move" pillar — every user move gets a quality badge, a best-move arrow, and a plain-language *why*. Two external brains behind a pair of swappable sockets: a strong **engine** (evaluation) and an **LLM coaching voice** (explanation). Full architecture + licensing analysis: `docs/COACH_ARCHITECTURE.md`. **This workstream interleaves with M4 polish** — the Coach panel/badges are part of "make it feel paid," and the offline tier ships with the premium build.
+
+*Done this pass (brain + UI against local sockets):*
+- [x] **`CoachService.review_move`** orchestration + the exact eval-sign convention (mover's perspective; `eval_after = -opp_score`; `loss = max(0, eval_before - eval_after)`).
+- [x] **Two duck-typed sockets** authored: **Analyzer** `analyze(board, budget_ms)` and **Explainer** `explain(context)` (+ `is_available()`), so cloud brains drop in later with no `CoachService`/UI churn.
+- [x] **Local `LocalEngineAnalyzer`** (our `ChessBoard` search) + **`HeuristicExplainer`** (templated) + **`MoveClassifier`** (`loss`→best/good/inaccuracy/mistake/blunder) → **`CoachReport`**.
+- [x] **`CoachPanel`** (badge + text) and **board best-move viz** (arrow `best_move.from`→`to`). Works fully **offline, zero marginal cost, no license risk, no backend** — part of the one-time premium.
+
+*Remaining (subscriber upgrade — cloud brains, Phase 2):*
+- [ ] **Backend** (Cloud Function / tiny server) holding secrets; fronts both cloud brains. **No API key ever ships in the client.**
+- [ ] **Stockfish bridge — server-side** (GPLv3: do **not** embed in the closed paid client; run SF behind our API so the client isn't a distributed derivative). Same `analyze` contract → `StockfishAnalyzer`. On-device GDExtension/WASM paths documented but not the shipping path for the closed app.
+- [ ] **LLM backend** (`LlmExplainer` → Claude via our proxy): app sends structured context (FEN, side, best line, eval swing, played move, motifs, player level), gets a short explanation; caching, per-tier rate-limits, cost control.
+- [ ] **Subscription** entitlement gating the cloud brains (recurring server/LLM cost breaks one-time pricing); **offline heuristic tier is the fallback** when unsubscribed/offline.
+- **Depends on:** M1 engine (`ChessBoard`, `generate_legal_moves`); `src/coach/coach_types.gd`. **Interleaves with M4.** Cloud brains additionally depend on dev accounts + backend infra (see M5/M6).
 
 ## M5 — Device hardening & QA · Effort: **M**
 **Goal:** hit the DESIGN "done" quality bar on real hardware.

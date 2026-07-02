@@ -27,6 +27,11 @@ const CASTLE_COLOR := Color(0.85, 0.65, 1.00, 0.85)
 const ENPASSANT_COLOR := Color(1.00, 0.80, 0.20, 0.85)
 const LASTMOVE_COLOR := Color(1.00, 0.85, 0.35, 0.30)
 
+## Coaching "best move" suggestion accent: a bright cyan/gold that reads clearly
+## against both the green legal-move dots and the warm last-move highlight.
+const BESTMOVE_COLOR := Color(1.00, 0.82, 0.15, 0.95)
+const BESTMOVE_BEAM_COLOR := Color(0.30, 0.95, 1.00, 0.80)
+
 # --- Premium look tuning ---------------------------------------------------
 ## Tile slab thickness (world units). Top surface still sits at y=0.
 const TILE_THICKNESS: float = 0.18
@@ -50,6 +55,9 @@ const LABEL_COLOR := Color(0.86, 0.80, 0.66, 0.55)
 var _highlights: Node3D
 ## Persistent layer: last-move from/to highlight. NOT wiped by clear_highlights().
 var _last_move: Node3D
+## Persistent layer: coaching best-move suggestion. NOT wiped by clear_highlights();
+## cleared only by clear_best_move().
+var _best_move: Node3D
 
 # Shared resources (built once) so we never explode draw calls / material count.
 var _mat_light: StandardMaterial3D
@@ -69,6 +77,9 @@ func _ready() -> void:
 	_last_move = Node3D.new()
 	_last_move.name = "LastMove"
 	add_child(_last_move)
+	_best_move = Node3D.new()
+	_best_move.name = "BestMove"
+	add_child(_best_move)
 
 
 func _build_shared_resources() -> void:
@@ -285,6 +296,25 @@ func clear_highlights() -> void:
 			c.queue_free()
 
 
+## Draw the coaching best-move suggestion: distinct glowing markers on the `from`
+## and `to` squares plus a thin connecting beam between them. Lives in its own
+## persistent layer, so clear_highlights() (selection / legal-move dots) does NOT
+## wipe it — only clear_best_move() does. Visually distinct from the green move
+## dots and the warm last-move glow (gold rings + a cyan beam). Replaces any
+## previous suggestion. Mobile-cheap: 4 small nodes total.
+func show_best_move(from: Vector2i, to: Vector2i) -> void:
+	clear_best_move()
+	_spawn_best_marker(from)
+	_spawn_best_marker(to)
+	_spawn_best_beam(from, to)
+
+
+func clear_best_move() -> void:
+	if _best_move:
+		for c in _best_move.get_children():
+			c.queue_free()
+
+
 # --- Marker builders -------------------------------------------------------
 
 func _emissive_material(col: Color, energy: float = 0.8) -> StandardMaterial3D:
@@ -346,3 +376,45 @@ func _spawn_bar(sq: Vector2i, col: Color) -> void:
 	mi.material_override = _emissive_material(col, 1.0)
 	mi.position = board_to_world(sq) + Vector3(0, 0.08, 0)
 	_highlights.add_child(mi)
+
+
+## Bright gold suggestion marker: a bold glowing ring standing a little taller
+## than the legal-move rings, plus a soft tile glow underneath, so it clearly
+## reads as the coach's recommended square. Lives in the _best_move layer.
+func _spawn_best_marker(sq: Vector2i) -> void:
+	# Soft gold under-glow across the tile.
+	_spawn_tile_glow(sq, Color(BESTMOVE_COLOR.r, BESTMOVE_COLOR.g, BESTMOVE_COLOR.b, 0.35), _best_move)
+
+	# Bold glowing ring on top, thicker/taller than the capture rings.
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.30
+	tm.outer_radius = 0.48
+	tm.rings = 24
+	tm.ring_segments = 12
+	mi.mesh = tm
+	mi.material_override = _emissive_material(BESTMOVE_COLOR, 1.6)
+	mi.position = board_to_world(sq) + Vector3(0, 0.10, 0)
+	_best_move.add_child(mi)
+
+
+## Thin cyan beam connecting the from/to squares, laid flat just above the board.
+func _spawn_best_beam(from: Vector2i, to: Vector2i) -> void:
+	var a := board_to_world(from)
+	var b := board_to_world(to)
+	var mid := (a + b) * 0.5 + Vector3(0, 0.09, 0)
+	var length := a.distance_to(b)
+	if length <= 0.001:
+		return
+
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	# Long thin bar along local X; we rotate it to point from a -> b.
+	bm.size = Vector3(length, 0.03, 0.10)
+	mi.mesh = bm
+	mi.material_override = _emissive_material(BESTMOVE_BEAM_COLOR, 1.3)
+	mi.position = mid
+	# Yaw the bar in the XZ plane to align its local +X with (b - a).
+	var dir := b - a
+	mi.rotation = Vector3(0, atan2(-dir.z, dir.x), 0)
+	_best_move.add_child(mi)

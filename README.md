@@ -18,6 +18,14 @@ matchup's real fight clips when a model provides them (else a placeholder clash)
 with a cinematic camera dolly, **impact haptics/SFX hook**, tap-to-skip, and a
 Full/Fast/Instant speed setting.
 
+**Coach mode (new).** Toggle **Coach** and the app reviews each of your moves — a
+color-coded verdict (Best / Inaccuracy / Mistake / Blunder), the eval swing, the
+best move drawn on the board, and a plain-language *why* — plus a **Hint** button
+for on-demand best-move help. It runs fully **offline** today (a self-contained
+analyzer + a grounded heuristic explainer, on a background thread so nothing
+freezes), with clean **sockets** to swap in **Stockfish** (stronger analysis) and
+an **LLM** (richer coaching prose) — see [docs/COACH_ARCHITECTURE.md](docs/COACH_ARCHITECTURE.md).
+
 **Remaining before it fully sings: the actual character models.** The art direction
 is **character combatants**; production is external. Ready-to-use kit:
 - [docs/AI_3D_PROMPTS.md](docs/AI_3D_PROMPTS.md) — paste-ready Meshy/Tripo/Rodin prompts

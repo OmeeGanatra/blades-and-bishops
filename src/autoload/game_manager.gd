@@ -20,6 +20,7 @@ var vs_ai: bool = true
 var ai_color: int = ChessTypes.PieceColor.BLACK
 var difficulty: int = 2 # 0..3 -> time/depth caps in ChessAI
 var battle_speed: int = 0 # 0 = Full, 1 = Fast, 2 = Instant (capture animations)
+var coach_mode: bool = false # when on, the AI reviews each of your moves
 
 # --- State ---
 var board: ChessBoard
@@ -165,6 +166,7 @@ func _meta() -> Dictionary:
 		"difficulty": difficulty,
 		"ai_color": ai_color,
 		"battle_speed": battle_speed,
+		"coach_mode": coach_mode,
 		"fen": board.to_fen() if board else "",
 	}
 
@@ -186,6 +188,7 @@ func load_from_uci(history: PackedStringArray, meta: Dictionary) -> void:
 	difficulty = int(meta.get("difficulty", difficulty))
 	ai_color = int(meta.get("ai_color", ai_color))
 	battle_speed = int(meta.get("battle_speed", battle_speed))
+	coach_mode = bool(meta.get("coach_mode", coach_mode))
 	turn_changed.emit(board.side_to_move())
 
 

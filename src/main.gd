@@ -32,6 +32,12 @@ var _cam_home: Vector3
 var _cam_dollied: bool = false
 var _haptics: bool = true
 
+# Coach mode.
+var _coach: CoachService
+var _coach_panel: CoachPanel
+var _coach_btn: Button
+var _hint_btn: Button
+
 # Logical square -> Piece3D node.
 var _pieces: Dictionary = {}
 
@@ -140,6 +146,9 @@ func _build_ui_overlays() -> void:
 	add_child(_picker)
 	_overlay = GameOverlay.new()
 	add_child(_overlay)
+	_coach_panel = CoachPanel.new()
+	add_child(_coach_panel)
+	_coach = CoachService.new()
 
 
 func _build_hud() -> void:
@@ -159,38 +168,57 @@ func _build_hud() -> void:
 	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(_status_label)
 
-	# Bottom: controls (thumb-friendly).
+	# Bottom: controls (thumb-friendly), two rows.
 	var bottom := MarginContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom.add_theme_constant_override("margin_bottom", 56)
+	bottom.add_theme_constant_override("margin_bottom", 44)
 	bottom.add_theme_constant_override("margin_left", 20)
 	bottom.add_theme_constant_override("margin_right", 20)
 	layer.add_child(bottom)
 
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 14)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	bottom.add_child(row)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 12)
+	bottom.add_child(col)
+
+	# Row 1: actions + coaching.
+	var row1 := HBoxContainer.new()
+	row1.add_theme_constant_override("separation", 12)
+	row1.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_child(row1)
 
 	var new_btn := _make_hud_button("New")
 	new_btn.pressed.connect(_new_game)
-	row.add_child(new_btn)
+	row1.add_child(new_btn)
 
 	_undo_btn = _make_hud_button("Undo")
 	_undo_btn.pressed.connect(_on_undo_pressed)
-	row.add_child(_undo_btn)
+	row1.add_child(_undo_btn)
+
+	_hint_btn = _make_hud_button("Hint")
+	_hint_btn.pressed.connect(_on_hint_pressed)
+	row1.add_child(_hint_btn)
+
+	_coach_btn = _make_hud_button("Coach")
+	_coach_btn.pressed.connect(_on_coach_pressed)
+	row1.add_child(_coach_btn)
+
+	# Row 2: opponent settings.
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 12)
+	row2.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_child(row2)
 
 	_mode_btn = _make_hud_button("vs AI")
 	_mode_btn.pressed.connect(_on_mode_pressed)
-	row.add_child(_mode_btn)
+	row2.add_child(_mode_btn)
 
 	_diff_btn = _make_hud_button("Lvl")
 	_diff_btn.pressed.connect(_on_difficulty_pressed)
-	row.add_child(_diff_btn)
+	row2.add_child(_diff_btn)
 
 	_speed_btn = _make_hud_button("⚔ Full")
 	_speed_btn.pressed.connect(_on_speed_pressed)
-	row.add_child(_speed_btn)
+	row2.add_child(_speed_btn)
 
 
 func _make_hud_button(text: String) -> Button:
@@ -237,7 +265,7 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _game_over:
 		return
-	if _picker.is_showing() or _overlay.is_result_shown():
+	if _picker.is_showing() or _overlay.is_result_shown() or _coach_panel.is_open():
 		return
 	if _busy:
 		# During an animation/AI turn, a tap fast-forwards the current battle.
@@ -434,7 +462,10 @@ func _resolve_move(target_sq: Vector2i) -> ChessMove:
 
 func _run_turn(move: ChessMove) -> void:
 	_busy = true
+	var fen_before := Game.board.to_fen()
 	await _perform_move(move)
+	if Game.coach_mode:
+		await _run_coach_review(fen_before, move)
 	await _maybe_ai_turn()
 	_busy = false
 
@@ -659,6 +690,69 @@ func _on_battle_impact(_impact_position: Vector3, _attacker_type: int) -> void:
 		_sfx.play() # silent until an impact SFX asset is assigned
 
 
+# ----------------------------------------------------------------------------
+# Coach mode — review each move, or hint the best move on demand.
+# The analysis runs on a background Thread (like the AI) so the UI never freezes.
+# ----------------------------------------------------------------------------
+
+func _on_coach_pressed() -> void:
+	Game.coach_mode = not Game.coach_mode
+	Game.save_now()
+	_refresh_option_buttons()
+
+
+func _on_hint_pressed() -> void:
+	if _busy or _game_over or not Game.is_human_turn():
+		return
+	_busy = true
+	_clear_selection()
+	var report: CoachReport = await _coach_hint_threaded(Game.board.to_fen())
+	await _present_coaching(report)
+	_busy = false
+
+
+func _run_coach_review(fen_before: String, played: ChessMove) -> void:
+	var report: CoachReport = await _coach_review_threaded(fen_before, played)
+	await _present_coaching(report)
+
+
+func _present_coaching(report: CoachReport) -> void:
+	if report == null:
+		return
+	if report.best_move != null:
+		_board.show_best_move(report.best_move.from, report.best_move.to)
+	await _coach_panel.present(report)
+	_board.clear_best_move()
+
+
+func _coach_review_threaded(fen_before: String, played: ChessMove) -> CoachReport:
+	var holder: Array = [null]
+	var thread := Thread.new()
+	thread.start(_coach_review_worker.bind(fen_before, played, holder))
+	while thread.is_alive():
+		await get_tree().process_frame
+	thread.wait_to_finish()
+	return holder[0]
+
+
+func _coach_review_worker(fen_before: String, played: ChessMove, holder: Array) -> void:
+	holder[0] = _coach.review_move(ChessBoard.from_fen(fen_before), played)
+
+
+func _coach_hint_threaded(fen: String) -> CoachReport:
+	var holder: Array = [null]
+	var thread := Thread.new()
+	thread.start(_coach_hint_worker.bind(fen, holder))
+	while thread.is_alive():
+		await get_tree().process_frame
+	thread.wait_to_finish()
+	return holder[0]
+
+
+func _coach_hint_worker(fen: String, holder: Array) -> void:
+	holder[0] = _coach.hint(ChessBoard.from_fen(fen))
+
+
 func _refresh_option_buttons() -> void:
 	if _mode_btn:
 		_mode_btn.text = "vs AI" if Game.vs_ai else "2P"
@@ -667,6 +761,10 @@ func _refresh_option_buttons() -> void:
 		_diff_btn.disabled = not Game.vs_ai
 	if _undo_btn:
 		_undo_btn.disabled = not Game.can_undo()
+	if _coach_btn:
+		_coach_btn.text = "Coach ✓" if Game.coach_mode else "Coach"
+	if _hint_btn:
+		_hint_btn.disabled = not Game.is_human_turn()
 
 
 func _update_last_move_highlight() -> void:
