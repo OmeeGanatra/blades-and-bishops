@@ -82,6 +82,14 @@ func _ready() -> void:
 		await _maybe_ai_turn()
 		_busy = false
 
+	# Dev screenshot hook (env-gated): run with BC_SHOT=1 to capture a frame to
+	# /tmp/bc_shot.png then quit. No-op in normal play. Used for visual QA.
+	if OS.has_environment("BC_SHOT"):
+		await get_tree().create_timer(0.7).timeout
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png("/tmp/bc_shot.png")
+		get_tree().quit()
+
 
 # ----------------------------------------------------------------------------
 # Scene construction
@@ -171,6 +179,8 @@ func _build_hud() -> void:
 	# Bottom: controls (thumb-friendly), two rows.
 	var bottom := MarginContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	# Grow UPWARD from the bottom anchor, otherwise the rows expand off-screen.
+	bottom.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	bottom.add_theme_constant_override("margin_bottom", 44)
 	bottom.add_theme_constant_override("margin_left", 20)
 	bottom.add_theme_constant_override("margin_right", 20)
@@ -216,7 +226,7 @@ func _build_hud() -> void:
 	_diff_btn.pressed.connect(_on_difficulty_pressed)
 	row2.add_child(_diff_btn)
 
-	_speed_btn = _make_hud_button("⚔ Full")
+	_speed_btn = _make_hud_button("Speed: Full")
 	_speed_btn.pressed.connect(_on_speed_pressed)
 	row2.add_child(_speed_btn)
 
@@ -647,7 +657,7 @@ func _apply_battle_speed() -> void:
 			_battle.speed_scale = 1.0
 			_battle.instant = false
 	if _speed_btn:
-		_speed_btn.text = ["⚔ Full", "⚔ Fast", "⚔ Inst"][clampi(Game.battle_speed, 0, 2)]
+		_speed_btn.text = ["Speed: Full", "Speed: Fast", "Speed: Inst"][clampi(Game.battle_speed, 0, 2)]
 
 
 # ----------------------------------------------------------------------------
@@ -762,7 +772,7 @@ func _refresh_option_buttons() -> void:
 	if _undo_btn:
 		_undo_btn.disabled = not Game.can_undo()
 	if _coach_btn:
-		_coach_btn.text = "Coach ✓" if Game.coach_mode else "Coach"
+		_coach_btn.text = "Coach: On" if Game.coach_mode else "Coach: Off"
 	if _hint_btn:
 		_hint_btn.disabled = not Game.is_human_turn()
 
