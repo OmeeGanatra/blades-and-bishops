@@ -22,6 +22,9 @@ config/icon="res://icon.svg"
 
 [autoload]
 
+Settings="*res://src/settings/settings.gd"
+Audio="*res://src/audio/audio_manager.gd"
+Haptics="*res://src/audio/haptics.gd"
 Game="*res://src/autoload/game_manager.gd"
 
 [display]

@@ -27,6 +27,16 @@ const CASTLE_COLOR := Color(0.85, 0.65, 1.00, 0.85)
 const ENPASSANT_COLOR := Color(1.00, 0.80, 0.20, 0.85)
 const LASTMOVE_COLOR := Color(1.00, 0.85, 0.35, 0.30)
 
+# Colorblind-friendly alternates: red/green (move vs capture) is the classic
+# problem pair for deuteranopia/protanopia, so swap to a blue/orange pair that
+# stays distinguishable. Shapes already differ (dot vs ring) independent of this.
+const MOVE_COLOR_CB := Color(0.30, 0.65, 1.00, 0.85)
+const CAPTURE_COLOR_CB := Color(1.00, 0.60, 0.10, 0.90)
+
+## Set via Settings.colorblind (see main.gd). Affects only future show_moves()
+## calls; does not retroactively repaint an already-drawn highlight set.
+var colorblind: bool = false
+
 ## Coaching "best move" suggestion accent: a bright cyan/gold that reads clearly
 ## against both the green legal-move dots and the warm last-move highlight.
 const BESTMOVE_COLOR := Color(1.00, 0.82, 0.15, 0.95)
@@ -169,6 +179,18 @@ func _add_frame_bar(parent: Node3D, mat: StandardMaterial3D, size: Vector3, pos:
 	parent.add_child(mi)
 
 
+## Live toggle for the a-h/1-8 rim labels (Settings.show_coordinates), safe to
+## call after _ready(); builds the labels on first enable, hides/shows after.
+func set_show_coordinates(enabled: bool) -> void:
+	show_coordinates = enabled
+	var root := find_child("Coordinates", false, false)
+	if root == null:
+		if enabled:
+			_build_coordinates()
+		return
+	root.visible = enabled
+
+
 func _build_coordinates() -> void:
 	# Subtle rank/file labels around the border using Label3D (billboard-off so
 	# they stay engraved-flat on the rim). One tiny root; 32 lightweight labels.
@@ -266,13 +288,13 @@ func show_moves(selected: Vector2i, moves: Array) -> void:
 			_spawn_ring(sq, ENPASSANT_COLOR)
 			_spawn_dot(sq, ENPASSANT_COLOR)
 		elif e["capture"]:
-			_spawn_ring(sq, CAPTURE_COLOR)
+			_spawn_ring(sq, CAPTURE_COLOR_CB if colorblind else CAPTURE_COLOR)
 		elif e["castle"]:
 			# Castle destination: ring plus a small bar to distinguish it.
 			_spawn_ring(sq, CASTLE_COLOR)
 			_spawn_bar(sq, CASTLE_COLOR)
 		else:
-			_spawn_dot(sq, MOVE_COLOR)
+			_spawn_dot(sq, MOVE_COLOR_CB if colorblind else MOVE_COLOR)
 
 
 ## Persistent subtle highlight of the last move's from/to squares.

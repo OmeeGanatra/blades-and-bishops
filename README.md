@@ -18,7 +18,15 @@ matchup's real fight clips when a model provides them (else a placeholder clash)
 with a cinematic camera dolly, **impact haptics/SFX hook**, tap-to-skip, and a
 Full/Fast/Instant speed setting.
 
-**Coach mode (new).** Toggle **Coach** and the app reviews each of your moves — a
+**Milestone M4 — polish, settings & audio.** A cohesive premium dark theme
+(applied globally via `get_window().theme`), a full **Settings** screen (game
+options, sound, haptics, board coordinates, colorblind-friendly highlights,
+reduced motion — all persisted), and **Audio**/**Haptics** manager autoloads with
+a drop-in convention for real sound files (silent no-op until you add them; see
+[assets/audio/README.md](assets/audio/README.md)). Reduced-motion disables the
+battle camera dolly; colorblind mode swaps the move/capture highlight palette.
+
+**Coach mode.** Toggle **Coach** and the app reviews each of your moves — a
 color-coded verdict (Best / Inaccuracy / Mistake / Blunder), the eval swing, the
 best move drawn on the board, and a plain-language *why* — plus a **Hint** button
 for on-demand best-move help. It runs fully **offline** today (a self-contained

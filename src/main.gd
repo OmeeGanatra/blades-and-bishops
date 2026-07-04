@@ -27,10 +27,10 @@ var _undo_btn: Button
 var _mode_btn: Button
 var _diff_btn: Button
 var _speed_btn: Button
-var _sfx: AudioStreamPlayer
+var _settings_btn: Button
 var _cam_home: Vector3
 var _cam_dollied: bool = false
-var _haptics: bool = true
+var _settings_panel: SettingsPanel
 
 # Coach mode.
 var _coach: CoachService
@@ -58,6 +58,8 @@ var _drag_piece: Piece3D = null
 
 
 func _ready() -> void:
+	get_window().theme = UiTheme.build()
+
 	_build_environment()
 	_build_board()
 	_build_ui_overlays()
@@ -67,12 +69,15 @@ func _ready() -> void:
 	Game.check.connect(_on_check)
 	Game.game_over.connect(_on_game_over)
 	_overlay.rematch_requested.connect(_new_game)
+	Settings.changed.connect(_on_settings_changed)
 
 	_spawn_all_pieces()
 	_update_last_move_highlight()
 	_update_turn_label()
 	_refresh_option_buttons()
 	_apply_battle_speed()
+	_on_settings_changed()
+	Audio.start_music()
 
 	# The Game autoload may have resumed a finished or AI-to-move game.
 	await get_tree().process_frame
@@ -83,8 +88,11 @@ func _ready() -> void:
 		_busy = false
 
 	# Dev screenshot hook (env-gated): run with BC_SHOT=1 to capture a frame to
-	# /tmp/bc_shot.png then quit. No-op in normal play. Used for visual QA.
-	if OS.has_environment("BC_SHOT"):
+	# /tmp/bc_shot.png then quit. BC_SHOT_SETTINGS=1 additionally opens the
+	# settings screen first. No-op in normal play. Used for visual QA.
+	if OS.has_environment("BC_SHOT_SETTINGS"):
+		_settings_panel.open()
+	if OS.has_environment("BC_SHOT") or OS.has_environment("BC_SHOT_SETTINGS"):
 		await get_tree().create_timer(0.7).timeout
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("/tmp/bc_shot.png")
@@ -143,10 +151,10 @@ func _build_board() -> void:
 	add_child(_battle)
 	_battle.battle_focus.connect(_on_battle_focus)
 	_battle.battle_impact.connect(_on_battle_impact)
-
-	# Impact SFX player (no clip asset yet — wired stub; drop a stream in later).
-	_sfx = AudioStreamPlayer.new()
-	add_child(_sfx)
+	# Board3D._ready() already ran during add_child() above (with its
+	# show_coordinates default), so syncing to the persisted Settings value
+	# happens via _on_settings_changed() -> set_show_coordinates(), called once
+	# from _ready() below and again on every live Settings change.
 
 
 func _build_ui_overlays() -> void:
@@ -157,6 +165,8 @@ func _build_ui_overlays() -> void:
 	_coach_panel = CoachPanel.new()
 	add_child(_coach_panel)
 	_coach = CoachService.new()
+	_settings_panel = SettingsPanel.new()
+	add_child(_settings_panel)
 
 
 func _build_hud() -> void:
@@ -211,6 +221,10 @@ func _build_hud() -> void:
 	_coach_btn = _make_hud_button("Coach")
 	_coach_btn.pressed.connect(_on_coach_pressed)
 	row1.add_child(_coach_btn)
+
+	_settings_btn = _make_hud_button("Settings")
+	_settings_btn.pressed.connect(_on_settings_pressed)
+	row1.add_child(_settings_btn)
 
 	# Row 2: opponent settings.
 	var row2 := HBoxContainer.new()
@@ -275,7 +289,8 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _game_over:
 		return
-	if _picker.is_showing() or _overlay.is_result_shown() or _coach_panel.is_open():
+	if _picker.is_showing() or _overlay.is_result_shown() or _coach_panel.is_open() \
+			or _settings_panel.is_open():
 		return
 	if _busy:
 		# During an animation/AI turn, a tap fast-forwards the current battle.
@@ -388,6 +403,8 @@ func _try_select(sq: Vector2i) -> void:
 	var sp: Piece3D = _pieces.get(sq)
 	if sp:
 		sp.play_anim("select")
+	Audio.play_select()
+	Haptics.pulse("select")
 
 
 func _clear_selection() -> void:
@@ -505,6 +522,11 @@ func _perform_move(move: ChessMove) -> void:
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
 		await _restore_camera()
+	elif mover != null:
+		# Quiet (non-capture) move: the capture case gets its own sound/haptic
+		# timed to the battle's impact frame instead (see _on_battle_impact).
+		Audio.play_move()
+		Haptics.pulse("move")
 
 	if mover != null:
 		await _glide(mover, _board.board_to_world(move.to))
@@ -591,6 +613,8 @@ func _ai_budget() -> int:
 # ----------------------------------------------------------------------------
 
 func _new_game() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	_busy = false
 	_game_over = false
 	_overlay.hide_result()
@@ -608,6 +632,8 @@ func _new_game() -> void:
 func _on_undo_pressed() -> void:
 	if _busy or _dragging:
 		return
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	_game_over = false
 	_overlay.hide_result()
 	_clear_selection()
@@ -624,6 +650,8 @@ func _on_undo_pressed() -> void:
 func _on_mode_pressed() -> void:
 	if _busy:
 		return
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	Game.vs_ai = not Game.vs_ai
 	Game.save_now()
 	_refresh_option_buttons()
@@ -634,15 +662,33 @@ func _on_mode_pressed() -> void:
 
 
 func _on_difficulty_pressed() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	Game.difficulty = (Game.difficulty + 1) % 4
 	Game.save_now()
 	_refresh_option_buttons()
 
 
 func _on_speed_pressed() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	Game.battle_speed = (Game.battle_speed + 1) % 3
 	Game.save_now()
 	_apply_battle_speed()
+
+
+func _on_settings_pressed() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
+	_settings_panel.open()
+
+
+## Single source of truth for reacting to Settings changes: called once from
+## _ready() to sync initial state, and again every time the settings screen
+## (or any future writer) calls Settings.save(), which emits `changed`.
+func _on_settings_changed() -> void:
+	_board.set_show_coordinates(Settings.show_coordinates)
+	_board.colorblind = Settings.colorblind
 
 
 func _apply_battle_speed() -> void:
@@ -673,6 +719,8 @@ func _is_press_event(event: InputEvent) -> bool:
 
 
 func _on_battle_focus(midpoint: Vector3) -> void:
+	if Settings.reduced_motion:
+		return # accessibility: no camera movement; _cam_dollied stays false
 	# Gentle, bounded dolly toward the duel so captures feel cinematic without
 	# ever risking a broken frame. Restored by _restore_camera() afterwards.
 	_cam_dollied = true
@@ -694,10 +742,8 @@ func _restore_camera() -> void:
 
 
 func _on_battle_impact(_impact_position: Vector3, _attacker_type: int) -> void:
-	if _haptics:
-		Input.vibrate_handheld(30) # no-op on desktop; real on mobile
-	if _sfx.stream != null:
-		_sfx.play() # silent until an impact SFX asset is assigned
+	Haptics.pulse("impact")
+	Audio.play_capture()
 
 
 # ----------------------------------------------------------------------------
@@ -706,6 +752,8 @@ func _on_battle_impact(_impact_position: Vector3, _attacker_type: int) -> void:
 # ----------------------------------------------------------------------------
 
 func _on_coach_pressed() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	Game.coach_mode = not Game.coach_mode
 	Game.save_now()
 	_refresh_option_buttons()
@@ -714,6 +762,8 @@ func _on_coach_pressed() -> void:
 func _on_hint_pressed() -> void:
 	if _busy or _game_over or not Game.is_human_turn():
 		return
+	Audio.play_ui()
+	Haptics.pulse("ui")
 	_busy = true
 	_clear_selection()
 	var report: CoachReport = await _coach_hint_threaded(Game.board.to_fen())
@@ -803,6 +853,8 @@ func _update_turn_label() -> void:
 
 func _on_check(side_in_check: int) -> void:
 	_overlay.pulse_check()
+	Audio.play_check()
+	Haptics.pulse("error")
 	var who := "White" if side_in_check == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s — Check!" % who
 
@@ -814,12 +866,15 @@ func _on_game_over(result: String) -> void:
 		"white":
 			_status_label.text = "Checkmate — White wins!"
 			_overlay.show_result("Checkmate", "White wins")
+			Audio.play_checkmate()
 		"black":
 			_status_label.text = "Checkmate — Black wins!"
 			_overlay.show_result("Checkmate", "Black wins")
+			Audio.play_checkmate()
 		_:
 			_status_label.text = "Draw"
 			_overlay.show_result("Draw", "It's a stalemate")
+			Audio.play_ui()
 
 
 func _check_initial_over() -> void:
