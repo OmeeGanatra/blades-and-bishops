@@ -32,6 +32,7 @@ var _coords_check: CheckButton
 var _colorblind_check: CheckButton
 var _reduced_motion_check: CheckButton
 
+var _values_check: CheckButton
 var _quality_opt: OptionButton
 var _bloom_check: CheckButton
 var _fog_check: CheckButton
@@ -188,6 +189,12 @@ func _build_game_section(col: VBoxContainer) -> void:
 	r4.add_child(_coach_check)
 	col.add_child(r4)
 
+	var r5 := _row("Piece values")
+	_values_check = _make_check_button()
+	_values_check.toggled.connect(_on_values_toggled)
+	r5.add_child(_values_check)
+	col.add_child(r5)
+
 
 func _build_graphics_section(col: VBoxContainer) -> void:
 	col.add_child(_section_label("GRAPHICS"))
@@ -321,6 +328,7 @@ func _read_from_stores() -> void:
 	_music_check.button_pressed = Settings.music_enabled
 	_music_slider.value = Settings.music_volume
 
+	_values_check.button_pressed = Settings.show_piece_values
 	_quality_opt.selected = clampi(Settings.graphics_quality, 0, 3)
 	_bloom_check.button_pressed = Settings.bloom_enabled
 	_fog_check.button_pressed = Settings.fog_enabled
@@ -461,4 +469,11 @@ func _on_shake_toggled(pressed: bool) -> void:
 	if _populating:
 		return
 	Settings.screen_shake = pressed
+	Settings.save()
+
+
+func _on_values_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.show_piece_values = pressed
 	Settings.save()

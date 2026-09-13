@@ -29,6 +29,7 @@ var fog_enabled: bool = true
 var arena_enabled: bool = true
 var powers_enabled: bool = true
 var screen_shake: bool = true
+var show_piece_values: bool = true
 
 
 func _ready() -> void:
@@ -68,6 +69,7 @@ func load_settings() -> void:
 	arena_enabled = bool(d.get("arena_enabled", arena_enabled))
 	powers_enabled = bool(d.get("powers_enabled", powers_enabled))
 	screen_shake = bool(d.get("screen_shake", screen_shake))
+	show_piece_values = bool(d.get("show_piece_values", show_piece_values))
 
 	changed.emit()
 
@@ -88,6 +90,7 @@ func save() -> void:
 		"arena_enabled": arena_enabled,
 		"powers_enabled": powers_enabled,
 		"screen_shake": screen_shake,
+		"show_piece_values": show_piece_values,
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:

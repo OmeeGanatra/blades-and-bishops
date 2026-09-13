@@ -538,6 +538,8 @@ func _flash_defender(node: Node3D, flash: Color) -> void:
 	if node is GeometryInstance3D:
 		targets.append(node)
 	for g in targets:
+		if g is Label3D:
+			continue # value badges keep their ink
 		(g as GeometryInstance3D).material_override = mat
 	var unflash := func() -> void:
 		for g in targets:

@@ -18,6 +18,18 @@ const DRAG_LIFT := 0.6           # world-units a dragged piece floats above boar
 var _board: Board3D
 var _battle: BattleAnimator
 var _fx: BattleFX
+# Online duel state (see src/net/net_play.gd).
+var _net: NetPlay
+var _net_color: int = ChessTypes.PieceColor.WHITE
+var _net_waiting: bool = false
+var _remote_queue: Array[String] = []
+var _online_panel: Control
+var _online_error: Label
+var _online_join_edit: LineEdit
+var _online_setup_box: VBoxContainer
+var _online_wait_box: VBoxContainer
+var _online_code_label: Label
+var _online_link_label: Label
 var _camera: Camera3D
 # Live-tunable rendering handles (see _apply_graphics).
 var _env: Environment
@@ -32,11 +44,22 @@ var _overlay: GameOverlay
 
 # HUD.
 var _status_label: Label
+var _score_label: Label
 var _undo_btn: Button
 var _settings_btn: Button
 var _menu_sheet: Control
 var _cam_home: Vector3
 var _cam_dollied: bool = false
+# Orbital camera: the player can spin the table (drag from empty space or
+# right-drag), tilt a little, and zoom. Yaw 0 = White's classic seat.
+var _orbit_yaw: float = 0.0
+var _pitch_off: float = 0.0
+var _zoom: float = 1.0
+var _base_pitch: float = deg_to_rad(50.7)
+var _base_dist: float = 14.2
+var _orbiting: bool = false
+var _orbit_candidate: bool = false
+var _orbit_last: Vector2 = Vector2.ZERO
 var _settings_panel: SettingsPanel
 
 # Coach mode.
@@ -94,6 +117,14 @@ func _ready() -> void:
 		_busy = true
 		await _maybe_ai_turn()
 		_busy = false
+
+	# Web deep link: …/bnb/#room=CODE drops the visitor straight into the room.
+	if OS.has_feature("web"):
+		var frag := str(JavaScriptBridge.eval("window.location.hash || ''"))
+		if frag.begins_with("#room=") and frag.length() >= 12:
+			_open_online()
+			_online_join_edit.text = frag.substr(6, 6).to_upper()
+			_online_join()
 
 	# Dev screenshot hook (env-gated): run with BC_SHOT=1 to capture a frame to
 	# /tmp/bc_shot.png then quit. BC_SHOT_SETTINGS=1 additionally opens the
@@ -228,18 +259,63 @@ void sky() {
 
 	_camera = Camera3D.new()
 	_camera.fov = 48
-	# KEEP_WIDTH so the full 8-wide board fits horizontally on tall phone screens
-	# (portrait viewports clip width under the default KEEP_HEIGHT).
-	_camera.keep_aspect = Camera3D.KEEP_WIDTH
 	add_child(_camera)
-	_camera.position = Vector3(0, 11.0, 9.0)
-	_camera.look_at(Vector3.ZERO, Vector3.UP)
-	_cam_home = _camera.position
+	_update_camera_framing()
+	get_viewport().size_changed.connect(_update_camera_framing)
 
 	_fx = BattleFX.new()
 	_fx.name = "BattleFX"
 	add_child(_fx)
 	_fx.setup(_camera)
+
+
+## Frame the whole board for the CURRENT window shape (called at boot and on
+## every resize, so desktop/web windows can go landscape freely):
+##   portrait  -> KEEP_WIDTH (fixed horizontal FOV; the classic phone framing)
+##   landscape -> KEEP_HEIGHT and a higher, farther camera, otherwise the fixed
+##                horizontal FOV crushes the vertical view and crops the near
+##                rank off the bottom of the screen.
+func _update_camera_framing() -> void:
+	if _camera == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	var landscape := vp.x > vp.y
+	_camera.keep_aspect = Camera3D.KEEP_HEIGHT if landscape else Camera3D.KEEP_WIDTH
+	_base_dist = 15.6 if landscape else 14.2
+	_base_pitch = deg_to_rad(49.0) if landscape else deg_to_rad(50.7)
+	_apply_camera()
+
+
+## Place the camera on its orbit (yaw/tilt/zoom over the aspect-tuned base)
+## and refresh the home position the battle dolly returns to.
+func _apply_camera() -> void:
+	var pitch := clampf(_base_pitch + _pitch_off, deg_to_rad(26.0), deg_to_rad(74.0))
+	var dist := _base_dist * clampf(_zoom, 0.72, 1.4)
+	_cam_home = Vector3(
+		dist * cos(pitch) * sin(_orbit_yaw),
+		dist * sin(pitch),
+		dist * cos(pitch) * cos(_orbit_yaw))
+	if not _cam_dollied:
+		_camera.position = _cam_home
+		_camera.look_at(Vector3.ZERO, Vector3.UP)
+
+
+func _orbit_by(delta: Vector2) -> void:
+	_orbit_yaw = wrapf(_orbit_yaw - delta.x * 0.005, -PI, PI)
+	_pitch_off = clampf(_pitch_off - delta.y * 0.003, deg_to_rad(-22.0), deg_to_rad(20.0))
+	_apply_camera()
+
+
+func _nudge_zoom(dz: float) -> void:
+	_zoom = clampf(_zoom + dz, 0.72, 1.4)
+	_apply_camera()
+
+
+func _reset_view() -> void:
+	_orbit_yaw = 0.0
+	_pitch_off = 0.0
+	_zoom = 1.0
+	_apply_camera()
 
 
 func _build_board() -> void:
@@ -252,6 +328,13 @@ func _build_board() -> void:
 	add_child(_battle)
 	_battle.battle_focus.connect(_on_battle_focus)
 	_battle.battle_impact.connect(_on_battle_impact)
+
+	_net = NetPlay.new()
+	_net.name = "NetPlay"
+	add_child(_net)
+	_net.opponent_joined.connect(_on_net_opponent_joined)
+	_net.remote_move.connect(_on_remote_move)
+	_net.net_error.connect(_on_net_error)
 	# Board3D._ready() already ran during add_child() above (with its
 	# show_coordinates default), so syncing to the persisted Settings value
 	# happens via _on_settings_changed() -> set_show_coordinates(), called once
@@ -298,7 +381,17 @@ func _build_hud() -> void:
 	ls.shadow_offset = Vector2(0, 3)
 	_status_label.label_settings = ls
 	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_child(_status_label)
+	var top_col := VBoxContainer.new()
+	top_col.add_theme_constant_override("separation", 2)
+	top_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(top_col)
+	top_col.add_child(_status_label)
+	_score_label = Label.new()
+	_score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_score_label.add_theme_font_size_override("font_size", 26)
+	_score_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.42, 0.9))
+	_score_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_col.add_child(_score_label)
 
 	# During play the battlefield stays clear: just the status line and one
 	# small Menu button. Every action lives in the pause-style sheet it opens
@@ -317,6 +410,7 @@ func _build_hud() -> void:
 	corner.add_child(menu_btn)
 
 	_build_menu_sheet(layer)
+	_build_online_panel(layer)
 
 
 ## The pause sheet: dim scrim (tap outside to resume) + a glass card with the
@@ -374,6 +468,18 @@ func _build_menu_sheet(layer: CanvasLayer) -> void:
 		_on_hint_pressed())
 	col.add_child(_hint_btn)
 
+	var view_btn := _make_hud_button("Reset View")
+	view_btn.pressed.connect(func() -> void:
+		_reset_view()
+		_close_menu())
+	col.add_child(view_btn)
+
+	var online_btn := _make_hud_button("Online Duel")
+	online_btn.pressed.connect(func() -> void:
+		_close_menu()
+		_open_online())
+	col.add_child(online_btn)
+
 	_coach_btn = _make_hud_button("Coach: Off")
 	_coach_btn.pressed.connect(func() -> void:
 		_on_coach_pressed()
@@ -389,6 +495,205 @@ func _build_menu_sheet(layer: CanvasLayer) -> void:
 	var resume := _make_hud_button("Resume")
 	resume.pressed.connect(_close_menu)
 	col.add_child(resume)
+
+
+## The Online Duel panel: create a room (share the code/link) or join one.
+func _build_online_panel(layer: CanvasLayer) -> void:
+	_online_panel = Control.new()
+	_online_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_online_panel.visible = false
+	layer.add_child(_online_panel)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.008, 0.03, 0.62)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_online_panel.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_online_panel.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(660, 0)
+	center.add_child(card)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 16)
+	card.add_child(col)
+
+	var title := Label.new()
+	title.text = "Online Duel"
+	title.theme_type_variation = "TitleLabel"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(title)
+
+	_online_error = Label.new()
+	_online_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_online_error.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
+	_online_error.visible = false
+	col.add_child(_online_error)
+
+	# State 1: choose to host or join.
+	_online_setup_box = VBoxContainer.new()
+	_online_setup_box.add_theme_constant_override("separation", 16)
+	col.add_child(_online_setup_box)
+
+	var create_btn := _make_hud_button("Create Game")
+	create_btn.theme_type_variation = "PrimaryButton"
+	create_btn.pressed.connect(_online_create)
+	_online_setup_box.add_child(create_btn)
+
+	_online_setup_box.add_child(HSeparator.new())
+
+	var join_row := HBoxContainer.new()
+	join_row.add_theme_constant_override("separation", 12)
+	_online_join_edit = LineEdit.new()
+	_online_join_edit.placeholder_text = "ROOM CODE"
+	_online_join_edit.max_length = 6
+	_online_join_edit.custom_minimum_size = Vector2(0, 88)
+	_online_join_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_online_join_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	join_row.add_child(_online_join_edit)
+	var join_btn := _make_hud_button("Join")
+	join_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	join_btn.custom_minimum_size = Vector2(180, 88)
+	join_btn.pressed.connect(_online_join)
+	join_row.add_child(join_btn)
+	_online_setup_box.add_child(join_row)
+
+	# State 2: hosting — show the code and the share link while we wait.
+	_online_wait_box = VBoxContainer.new()
+	_online_wait_box.add_theme_constant_override("separation", 12)
+	_online_wait_box.visible = false
+	col.add_child(_online_wait_box)
+
+	var share := Label.new()
+	share.text = "Share this code with your opponent:"
+	share.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_online_wait_box.add_child(share)
+
+	_online_code_label = Label.new()
+	_online_code_label.theme_type_variation = "TitleLabel"
+	_online_code_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_online_wait_box.add_child(_online_code_label)
+
+	_online_link_label = Label.new()
+	_online_link_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_online_link_label.add_theme_font_size_override("font_size", 22)
+	_online_link_label.add_theme_color_override("font_color", Color(0.68, 0.66, 0.74))
+	_online_wait_box.add_child(_online_link_label)
+
+	var copy_btn := _make_hud_button("Copy Link")
+	copy_btn.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set("https://www.omeeganatra.com/bnb/#room=" + _net.room_code))
+	_online_wait_box.add_child(copy_btn)
+
+	var hide_btn := _make_hud_button("Hide — I'll wait at the board")
+	hide_btn.pressed.connect(func() -> void: _online_panel.visible = false)
+	_online_wait_box.add_child(hide_btn)
+
+	var back := _make_hud_button("Back")
+	back.pressed.connect(_online_back)
+	col.add_child(back)
+
+
+func _open_online() -> void:
+	Audio.play_ui()
+	_online_error.visible = false
+	_online_setup_box.visible = not (Game.net_mode and _net_waiting)
+	_online_wait_box.visible = Game.net_mode and _net_waiting
+	_online_panel.visible = true
+
+
+func _online_back() -> void:
+	# Leaving while hosting abandons the empty room; mid-game it forfeits sync.
+	if Game.net_mode and _net_waiting:
+		_end_net_game()
+	_online_panel.visible = false
+
+
+func _online_create() -> void:
+	Audio.play_ui()
+	var code := _net.host_game()
+	_start_net_game(true)
+	_online_code_label.text = code
+	_online_link_label.text = "www.omeeganatra.com/bnb/#room=" + code
+	_online_setup_box.visible = false
+	_online_error.visible = false
+	_online_wait_box.visible = true
+
+
+func _online_join() -> void:
+	Audio.play_ui()
+	var code := _online_join_edit.text.strip_edges().to_upper()
+	if code.length() != 6:
+		_online_error.text = "Codes are 6 characters."
+		_online_error.visible = true
+		return
+	_online_error.text = "Joining %s…" % code
+	_online_error.visible = true
+	_net.join_game(code)
+
+
+func _on_net_opponent_joined() -> void:
+	if _net.is_host:
+		_net_waiting = false
+		Audio.play_select()
+		Haptics.pulse("select")
+	else:
+		_start_net_game(false)
+	_online_panel.visible = false
+	_update_turn_label()
+	_refresh_option_buttons()
+
+
+func _on_net_error(message: String) -> void:
+	if _online_panel.visible:
+		_online_error.text = message
+		_online_error.visible = true
+	else:
+		_status_label.text = message
+
+
+func _start_net_game(as_host: bool) -> void:
+	Game.net_mode = true
+	Game.vs_ai = false
+	Game.coach_mode = false
+	_net_color = ChessTypes.PieceColor.WHITE if as_host else ChessTypes.PieceColor.BLACK
+	_net_waiting = as_host
+	_remote_queue.clear()
+	_new_game(true)
+
+
+func _end_net_game() -> void:
+	_net.leave()
+	Game.net_mode = false
+	_net_waiting = false
+	_remote_queue.clear()
+
+
+## Remote moves are queued and drained through the exact same battle pipeline
+## as local ones, so an online capture is every bit as loud as a local one.
+func _on_remote_move(uci: String) -> void:
+	_remote_queue.append(uci)
+	_drain_remote()
+
+
+func _drain_remote() -> void:
+	if _busy or _remote_queue.is_empty():
+		return
+	_busy = true
+	while not _remote_queue.is_empty():
+		var uci: String = _remote_queue.pop_front()
+		var mv: ChessMove = Game._match_uci(uci)
+		if mv == null:
+			_status_label.text = "Sync error — restart the duel."
+			break
+		await _perform_move(mv)
+	_busy = false
+	_update_turn_label()
+	_refresh_option_buttons()
 
 
 func _open_menu() -> void:
@@ -455,6 +760,7 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 	var p := Piece3D.new()
 	_board.add_child(p)
 	p.setup(color, type, sq)
+	p.set_badge_visible(Settings.show_piece_values)
 	p.position = _board.board_to_world(sq)
 	_pieces[sq] = p
 
@@ -475,6 +781,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			_battle.skip_current()
 		return
 
+	if event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_nudge_zoom(-0.07)
+			return
+		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_nudge_zoom(0.07)
+			return
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			_orbiting = event.pressed
+			_orbit_last = event.position
+			return
+	if event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_RIGHT):
+		if _orbiting:
+			_orbit_by(event.position - _orbit_last)
+			_orbit_last = event.position
+		return
+
 	if event is InputEventScreenTouch:
 		if event.pressed:
 			_on_press(event.position)
@@ -492,31 +815,45 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _on_press(pos: Vector2) -> void:
-	if not Game.is_human_turn():
-		_press_active = false
-		return
 	_press_active = true
 	_press_pos = pos
-	_press_sq = _pick_square(pos)
+	_orbit_last = pos
+	_orbit_candidate = true
 	_maybe_drag = null
+	_press_sq = INVALID
+	# A press that can't start a piece interaction (not our turn, empty square,
+	# enemy piece) is an orbit candidate instead: dragging it spins the table.
+	if not Game.is_human_turn():
+		return
+	_press_sq = _pick_square(pos)
 	if _press_sq != INVALID and Game.board.piece_color_at(_press_sq) == Game.side_to_move():
 		_maybe_drag = _pieces.get(_press_sq)
+		_orbit_candidate = false
 
 
 func _on_motion(pos: Vector2) -> void:
 	if not _press_active:
 		return
-	if _dragging:
+	if _orbiting:
+		_orbit_by(pos - _orbit_last)
+		_orbit_last = pos
+	elif _dragging:
 		_update_drag(pos)
 	elif _maybe_drag != null and pos.distance_to(_press_pos) > DRAG_THRESHOLD:
 		_begin_drag()
 		_update_drag(pos)
+	elif _orbit_candidate and pos.distance_to(_press_pos) > DRAG_THRESHOLD:
+		_orbiting = true
+		_orbit_last = pos
 
 
 func _on_release(pos: Vector2) -> void:
 	if not _press_active:
 		return
 	_press_active = false
+	if _orbiting:
+		_orbiting = false
+		return
 	if _dragging:
 		await _end_drag(pos)
 	else:
@@ -569,6 +906,8 @@ func _handle_tap(sq: Vector2i) -> void:
 
 
 func _try_select(sq: Vector2i) -> void:
+	if Game.net_mode and (_net_waiting or Game.side_to_move() != _net_color):
+		return
 	if Game.board.piece_color_at(sq) != Game.side_to_move():
 		return
 	_selected = sq
@@ -616,6 +955,8 @@ func _clear_selection() -> void:
 # ----------------------------------------------------------------------------
 
 func _begin_drag() -> void:
+	if Game.net_mode and (_net_waiting or Game.side_to_move() != _net_color):
+		return
 	_clear_selection()
 	_kill_bounce()
 	_dragging = true
@@ -690,6 +1031,8 @@ func _run_turn(move: ChessMove) -> void:
 	_busy = true
 	var fen_before := Game.board.to_fen()
 	await _perform_move(move)
+	if Game.net_mode and _net.active:
+		_net.send_move(move.to_uci())
 	if Game.coach_mode:
 		await _run_coach_review(fen_before, move)
 	await _maybe_ai_turn()
@@ -897,7 +1240,9 @@ func _ai_worker(brd: ChessBoard, ai: ChessAI, caps: Array, holder: Array) -> voi
 # HUD actions
 # ----------------------------------------------------------------------------
 
-func _new_game() -> void:
+func _new_game(keep_net: bool = false) -> void:
+	if not keep_net and Game.net_mode:
+		_end_net_game()
 	Audio.play_ui()
 	Haptics.pulse("ui")
 	_busy = false
@@ -946,6 +1291,9 @@ func _on_settings_changed() -> void:
 	_board.colorblind = Settings.colorblind
 	_fx.reduced_motion = Settings.reduced_motion
 	_fx.shake_enabled = Settings.screen_shake
+	for pc in _pieces.values():
+		if is_instance_valid(pc):
+			(pc as Piece3D).set_badge_visible(Settings.show_piece_values)
 	_apply_graphics()
 
 
@@ -996,24 +1344,37 @@ func _on_battle_focus(midpoint: Vector3) -> void:
 	Audio.play_whoosh() # the swing being wound up — audio is not motion
 	if Settings.reduced_motion:
 		return # accessibility: no camera movement; _cam_dollied stays false
-	# Gentle, bounded dolly toward the duel so captures feel cinematic without
-	# ever risking a broken frame. Restored by _restore_camera() afterwards.
+	# THE BATTLE CAM: swoop in low and close over the duel and look straight
+	# at it, ringside. Approaches from the player's current orbit so the swing
+	# is always short; _restore_camera() glides home afterwards.
 	_cam_dollied = true
-	var framed: Vector3 = midpoint + Vector3(0, 4.6, 4.2)
-	var target: Vector3 = _cam_home.lerp(framed, 0.42)
+	var target: Vector3 = midpoint + Basis(Vector3.UP, _orbit_yaw) * Vector3(0.9, 2.35, 2.6)
+	var start_pos: Vector3 = _camera.position
+	var start_look: Vector3 = start_pos - _camera.basis.z * 14.0
+	var end_look: Vector3 = midpoint + Vector3(0, 0.45, 0)
+	var fly := func(f: float) -> void:
+		_camera.position = start_pos.lerp(target, f)
+		_camera.look_at(start_look.lerp(end_look, f), Vector3.UP)
 	var tw := create_tween()
-	tw.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	tw.tween_property(_camera, "position", target, 0.35)
+	tw.tween_method(fly, 0.0, 1.0, 0.55) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 
 
 func _restore_camera() -> void:
 	if not _cam_dollied:
 		return
 	_cam_dollied = false
+	var start_pos: Vector3 = _camera.position
+	var start_look: Vector3 = start_pos - _camera.basis.z * 14.0
+	var home: Vector3 = _cam_home
+	var glide := func(f: float) -> void:
+		_camera.position = start_pos.lerp(home, f)
+		_camera.look_at(start_look.lerp(Vector3.ZERO, f), Vector3.UP)
 	var tw := create_tween()
-	tw.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tw.tween_property(_camera, "position", _cam_home, 0.35)
+	tw.tween_method(glide, 0.0, 1.0, 0.5) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	await tw.finished
+	_apply_camera()
 
 
 # Impact accent per attacker, matching the animator's signature flash colors.
@@ -1119,7 +1480,8 @@ func _refresh_option_buttons() -> void:
 	if _coach_btn:
 		_coach_btn.text = "Coach: On" if Game.coach_mode else "Coach: Off"
 	if _hint_btn:
-		_hint_btn.disabled = not Game.is_human_turn()
+		_hint_btn.disabled = not Game.is_human_turn() \
+			or (Game.net_mode and Game.side_to_move() != _net_color)
 
 
 func _update_last_move_highlight() -> void:
@@ -1139,8 +1501,42 @@ func _on_turn_changed(_side: int) -> void:
 	_refresh_option_buttons()
 
 
+const PIECE_POINTS := {
+	ChessTypes.Piece.PAWN: 1, ChessTypes.Piece.KNIGHT: 3, ChessTypes.Piece.BISHOP: 3,
+	ChessTypes.Piece.ROOK: 5, ChessTypes.Piece.QUEEN: 9,
+}
+
+
+## Material tally under the status line: who is ahead, and by how many points.
+func _update_score_label() -> void:
+	if _score_label == null:
+		return
+	var diff := 0
+	for f in 8:
+		for r in 8:
+			var sq := Vector2i(f, r)
+			var t: int = Game.board.piece_type_at(sq)
+			if PIECE_POINTS.has(t):
+				diff += PIECE_POINTS[t] * (1 if Game.board.piece_color_at(sq) == ChessTypes.PieceColor.WHITE else -1)
+	if diff == 0:
+		_score_label.text = ""
+	elif diff > 0:
+		_score_label.text = "White +%d" % diff
+	else:
+		_score_label.text = "Black +%d" % -diff
+
+
 func _update_turn_label() -> void:
+	_update_score_label()
 	if _game_over:
+		return
+	if Game.net_mode:
+		if _net_waiting:
+			_status_label.text = "Code %s — waiting for opponent…" % _net.room_code
+		elif Game.side_to_move() == _net_color:
+			_status_label.text = "Your move"
+		else:
+			_status_label.text = "Opponent is thinking…"
 		return
 	var who := "White" if Game.side_to_move() == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s to move" % who

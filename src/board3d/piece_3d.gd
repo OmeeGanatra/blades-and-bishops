@@ -21,6 +21,15 @@ var piece_color: int
 var piece_type: int
 var board_square: Vector2i
 
+# Classic material values, shown as a small floating badge (king: none).
+const _VALUES := {
+	ChessTypes.Piece.PAWN: 1, ChessTypes.Piece.KNIGHT: 3,
+	ChessTypes.Piece.BISHOP: 3, ChessTypes.Piece.ROOK: 5,
+	ChessTypes.Piece.QUEEN: 9,
+}
+var _value_badge: Label3D = null
+var _badge_visible: bool = true
+
 # Cached AnimationPlayer of the loaded real model (null for procedural pieces).
 var _anim_player: AnimationPlayer = null
 
@@ -79,6 +88,7 @@ func _rebuild() -> void:
 			_face_enemy(model)
 			_anim_player = _find_animation_player(model)
 			play_anim("idle")
+			_make_value_badge()
 			return
 		# Fall through to procedural if the resource wasn't a scene.
 		push_warning("Piece3D: %s is not a PackedScene; using procedural fallback." % path)
@@ -88,6 +98,7 @@ func _rebuild() -> void:
 	var body: Node3D = PieceMeshFactory.build(piece_type, is_white)
 	add_child(body)
 	_face_enemy(body)
+	_make_value_badge()
 
 
 ## Turn the body to face the enemy home rank. Art authors one neutral pose facing
@@ -131,6 +142,33 @@ func _turn_to(target_yaw: float, duration: float) -> void:
 	_facing_tween = create_tween()
 	_facing_tween.tween_property(self, "rotation:y", rotation.y + delta, duration) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+
+
+## Small floating gold numeral over the piece: its classic material value.
+## Billboarded, so it reads from any camera orbit; toggled via Settings.
+func _make_value_badge() -> void:
+	_value_badge = null
+	if not _VALUES.has(piece_type):
+		return # the king is beyond price
+	var l := Label3D.new()
+	l.name = "ValueBadge"
+	l.text = str(_VALUES[piece_type])
+	l.font_size = 64
+	l.pixel_size = 0.0042
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.modulate = Color(1.0, 0.85, 0.42, 0.85)
+	l.outline_size = 14
+	l.outline_modulate = Color(0, 0, 0, 0.75)
+	l.position = Vector3(0, 1.42, 0)
+	l.visible = _badge_visible
+	add_child(l)
+	_value_badge = l
+
+
+func set_badge_visible(v: bool) -> void:
+	_badge_visible = v
+	if _value_badge != null and is_instance_valid(_value_badge):
+		_value_badge.visible = v
 
 
 ## Find the model's AnimationPlayer: prefer one named "anim", else the first one.

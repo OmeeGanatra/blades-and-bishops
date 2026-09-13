@@ -21,6 +21,7 @@ var ai_color: int = ChessTypes.PieceColor.BLACK
 var difficulty: int = 3 # 0..3 -> time/depth caps in ChessAI; 3 == hardest
 var battle_speed: int = 0 # 0 = Full, 1 = Fast, 2 = Instant (capture animations)
 var coach_mode: bool = false # when on, the AI reviews each of your moves
+var net_mode: bool = false # online duel in progress: no autosave, no AI, no undo
 
 # --- State ---
 var board: ChessBoard
@@ -115,7 +116,7 @@ func status() -> String:
 # ----------------------------------------------------------------------------
 
 func can_undo() -> bool:
-	return not move_history.is_empty()
+	return not move_history.is_empty() and not net_mode
 
 
 ## Undo the last move. Against the AI this reverts a full round (the AI's reply
@@ -155,7 +156,9 @@ func save_now() -> void:
 
 
 func _autosave() -> void:
-	if board == null:
+	# Online games are never persisted locally — the room is the truth, and a
+	# half-synced snapshot must not clobber the player's offline save.
+	if board == null or net_mode:
 		return
 	SaveGame.save(history_uci(), _meta())
 

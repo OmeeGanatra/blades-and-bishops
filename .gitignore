@@ -37,3 +37,6 @@ Thumbs.db
 # Web export build output (rebuilt by godot --export-release Web)
 web/public/
 web/.firebase/
+
+# Main-site merge staging (portfolio mirror + /bnb; deployed manually)
+web-main/
