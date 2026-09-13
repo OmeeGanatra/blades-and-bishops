@@ -1,4 +1,4 @@
-# Battle Chess — Character Art Production Brief
+# Blades & Bishops — Character Art Production Brief
 
 **Engine:** Godot 4.7 stable · **Target:** premium paid mobile (iOS + Android), 60 fps, offline.
 **Deliverable:** 12 rigged, animated character `.glb` files that drop into `res://assets/models/`

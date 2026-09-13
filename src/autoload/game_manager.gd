@@ -18,7 +18,7 @@ signal game_over(result: String) # "white" | "black" | "draw"
 # --- Configuration ---
 var vs_ai: bool = true
 var ai_color: int = ChessTypes.PieceColor.BLACK
-var difficulty: int = 2 # 0..3 -> time/depth caps in ChessAI
+var difficulty: int = 3 # 0..3 -> time/depth caps in ChessAI; 3 == hardest
 var battle_speed: int = 0 # 0 = Full, 1 = Fast, 2 = Instant (capture animations)
 var coach_mode: bool = false # when on, the AI reviews each of your moves
 

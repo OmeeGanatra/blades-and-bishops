@@ -1,4 +1,4 @@
-# Battle Chess — 3D Character Artist Work Order
+# Blades & Bishops — 3D Character Artist Work Order
 
 **Commission-ready spec** to hand a freelance 3D character artist. Engine: **Godot 4.7 stable**.
 Deliverable: **12 rigged, animated `.glb` character models** that drop into `res://assets/models/`

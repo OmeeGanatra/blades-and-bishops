@@ -22,9 +22,12 @@ const _MATE: int = 900_000
 # sequence cannot recurse without bound.
 const _MAX_QUIESCENCE_PLY: int = 8
 
-# Per-difficulty caps for choose_move(). These are UPPER bounds: iterative
-# deepening exits as soon as either the millisecond budget or the depth cap is
-# hit, so easy levels stay snappy and hard levels think longer.
+# Per-difficulty caps — the SINGLE source of truth for how hard each level
+# thinks. Every caller (the blocking choose_move() and the view layer's threaded
+# search alike) resolves its parameters through caps_for(); do not restate these
+# numbers anywhere else. These are UPPER bounds: iterative deepening exits as
+# soon as either the millisecond budget or the depth cap is hit, so easy levels
+# stay snappy and hard levels think longer.
 # [max_millis, max_depth]
 const _DIFFICULTY_CAPS: Array = [
 	[150, 3],    # 0: easiest
@@ -116,9 +119,17 @@ func _pst_for(piece: int) -> Array:
 ## time budget and depth cap; the move is chosen by the timed iterative
 ## deepening search. Returns null if there are no legal moves.
 func choose_move(board: ChessBoard, difficulty: int) -> ChessMove:
-	var d := clampi(difficulty, 0, _DIFFICULTY_CAPS.size() - 1)
-	var cap: Array = _DIFFICULTY_CAPS[d]
+	var cap: Array = caps_for(difficulty)
 	return choose_move_timed(board, cap[0], cap[1])
+
+
+## [max_millis, max_depth] for a difficulty level, clamped to the valid range.
+## Callers that drive choose_move_timed() themselves — the view layer runs it on
+## a background thread — MUST take both numbers from here, or a level silently
+## searches to the wrong depth.
+static func caps_for(difficulty: int) -> Array:
+	var d := clampi(difficulty, 0, _DIFFICULTY_CAPS.size() - 1)
+	return _DIFFICULTY_CAPS[d]
 
 
 ## Iterative-deepening search under a wall-clock budget.

@@ -1,6 +1,6 @@
 class_name PieceMeshFactory
 extends RefCounted
-## PieceMeshFactory — procedural COMBATANT placeholders for Battle Chess pieces.
+## PieceMeshFactory — procedural COMBATANT placeholders for Blades & Bishops pieces.
 ##
 ## Until real character .glb models land (res://assets/models/{color}_{type}.glb),
 ## every piece is a stylized low-poly BLOCKOUT that reads as a little fighter, not

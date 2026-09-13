@@ -1,4 +1,4 @@
-# Battle Chess — Character Model Drop-In Convention
+# Blades & Bishops — Character Model Drop-In Convention
 
 **Engine:** Godot 4.7 stable · **Format:** glTF Binary (`.glb`) · **This directory:** `res://assets/models/`
 
@@ -93,8 +93,10 @@ Keep pawns clearly shortest and king/queen tallest — the height ladder is the 
 - **Origin at the base centre**, resting on `y = 0`. The whole model sits in `+y`; nothing dips
   below `y = 0`. The integrator positions the piece by its parent transform at the tile centre — a
   mis-placed origin makes the character float or sink or stand off-centre.
-- **Facing:** neutral pose faces roughly **+Z**, toward the near (White) side / down-board. The
-  integrator rotates BLACK ~180° to face White. "-ish" is fine; combat clips reorient as needed.
+- **Facing:** neutral pose faces roughly **+Z**, toward the near (White) side / down-board. Since
+  `board_to_world` maps increasing rank to **-Z**, +Z already faces White's home: BLACK ships
+  correct as authored and the integrator rotates **WHITE** ~180° (`Piece3D._face_enemy`). Author
+  one pose; do not pre-rotate per colour. "-ish" is fine; combat clips reorient as needed.
 - **Apply all transforms before export** (Blender: Ctrl+A → All Transforms) so scale is 1,1,1 and
   rotation is zeroed at the root.
 - **No root motion.** Clips animate in place; the board moves the piece's parent transform. Do not

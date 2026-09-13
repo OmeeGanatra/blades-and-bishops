@@ -1,14 +1,14 @@
 class_name SaveGame
 extends RefCounted
 ##
-## Save / resume persistence layer for Battle Chess.
+## Save / resume persistence layer for Blades & Bishops.
 ##
 ## Dependency-free: uses only FileAccess + JSON. No engine imports, so this
 ## file is safe to load in isolation and never couples the save format to the
 ## in-memory board representation. A game is persisted purely as the list of
 ## moves (UCI, from the standard start position) plus a small meta Dictionary.
 ##
-## ON-DISK FORMAT (user://battlechess_save.json)
+## ON-DISK FORMAT (user://blades_bishops_save.json)
 ## ----------------------------------------------
 ## A single JSON object:
 ##   {
@@ -62,7 +62,7 @@ extends RefCounted
 ## promotion fields straight from the generator.
 ##
 
-const SAVE_PATH: String = "user://battlechess_save.json"
+const SAVE_PATH: String = "user://blades_bishops_save.json"
 const SCHEMA_VERSION: int = 1
 
 

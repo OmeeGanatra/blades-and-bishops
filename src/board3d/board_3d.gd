@@ -52,11 +52,14 @@ const FRAME_HEIGHT: float = 0.22
 ## Radial width of the raised border around the 8x8 field.
 const FRAME_WIDTH: float = 0.55
 
-## Premium PBR-lite palette. Warm marble/ivory vs dark walnut/obsidian.
-const LIGHT_ALBEDO := Color(0.90, 0.85, 0.72)
-const DARK_ALBEDO := Color(0.16, 0.11, 0.08)
-const FRAME_ALBEDO := Color(0.22, 0.15, 0.10)
-const LABEL_COLOR := Color(0.86, 0.80, 0.66, 0.55)
+## Premium PBR-lite palette: true black & white. Cool porcelain vs glossy onyx
+## (the onyx sheen mirrors the colorful sky, which is what keeps a B&W board
+## from reading flat — and matte black pieces separate cleanly from shiny
+## black tiles).
+const LIGHT_ALBEDO := Color(0.84, 0.86, 0.90)
+const DARK_ALBEDO := Color(0.05, 0.05, 0.08)
+const FRAME_ALBEDO := Color(0.09, 0.10, 0.14)
+const LABEL_COLOR := Color(0.72, 0.78, 0.95, 0.60)
 
 ## Toggle the border coordinate labels (a..h / 1..8). Default ON, cheap.
 @export var show_coordinates: bool = true
@@ -93,9 +96,10 @@ func _ready() -> void:
 
 
 func _build_shared_resources() -> void:
-	# Two premium tile materials, shared across all 64 tiles.
-	_mat_light = _premium_material(LIGHT_ALBEDO, 0.42, 0.12)
-	_mat_dark = _premium_material(DARK_ALBEDO, 0.34, 0.20)
+	# Two premium tile materials, shared across all 64 tiles. Low roughness:
+	# polished stone that catches the sky's color in its reflections.
+	_mat_light = _premium_material(LIGHT_ALBEDO, 0.24, 0.10)
+	_mat_dark = _premium_material(DARK_ALBEDO, 0.16, 0.35)
 	# One shared inset-top slab mesh for every tile.
 	_tile_mesh = BoxMesh.new()
 	_tile_mesh.size = Vector3(TILE * TILE_INSET, TILE_THICKNESS, TILE * TILE_INSET)
@@ -134,9 +138,9 @@ func _build_tiles() -> void:
 
 
 func _build_frame() -> void:
-	# A refined raised rim in a complementary walnut material, with a chamfer.
+	# A refined raised rim in dark slate, with a chamfer catching the sky.
 	# Built as four bars around the field so the centre stays open for tiles.
-	var mat := _premium_material(FRAME_ALBEDO, 0.38, 0.15)
+	var mat := _premium_material(FRAME_ALBEDO, 0.30, 0.25)
 
 	var half := TILE * 4.0            # half the 8x8 field extent
 	var outer := half + FRAME_WIDTH   # outer edge of the rim
@@ -283,18 +287,20 @@ func show_moves(selected: Vector2i, moves: Array) -> void:
 
 	for sq in kinds:
 		var e: Dictionary = kinds[sq]
+		# Markers ripple outward from the selected piece (staggered pop-in).
+		var delay := Vector2(sq - selected).length() * 0.016
 		if e["en_passant"]:
 			# En passant is a capture with an empty target square: ring + accent dot.
-			_spawn_ring(sq, ENPASSANT_COLOR)
-			_spawn_dot(sq, ENPASSANT_COLOR)
+			_spawn_ring(sq, ENPASSANT_COLOR, delay)
+			_spawn_dot(sq, ENPASSANT_COLOR, delay)
 		elif e["capture"]:
-			_spawn_ring(sq, CAPTURE_COLOR_CB if colorblind else CAPTURE_COLOR)
+			_spawn_ring(sq, CAPTURE_COLOR_CB if colorblind else CAPTURE_COLOR, delay)
 		elif e["castle"]:
 			# Castle destination: ring plus a small bar to distinguish it.
-			_spawn_ring(sq, CASTLE_COLOR)
+			_spawn_ring(sq, CASTLE_COLOR, delay)
 			_spawn_bar(sq, CASTLE_COLOR)
 		else:
-			_spawn_dot(sq, MOVE_COLOR_CB if colorblind else MOVE_COLOR)
+			_spawn_dot(sq, MOVE_COLOR_CB if colorblind else MOVE_COLOR, delay)
 
 
 ## Persistent subtle highlight of the last move's from/to squares.
@@ -362,8 +368,19 @@ func _spawn_tile_glow(sq: Vector2i, col: Color, layer: Node3D = _highlights) -> 
 	layer.add_child(mi)
 
 
+## Springy pop-in for a freshly spawned marker. The tween is bound to the node,
+## so it dies with it — safe under rapid select/deselect. Optional stagger delay
+## makes a set of markers ripple outward from the selected square.
+func _pop_in(mi: MeshInstance3D, delay: float = 0.0) -> void:
+	var target := mi.scale
+	mi.scale = target * 0.01
+	var t := mi.create_tween()
+	t.tween_property(mi, "scale", target, 0.18) \
+		.set_delay(delay).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
+
+
 ## Small flat dot marking a quiet move.
-func _spawn_dot(sq: Vector2i, col: Color) -> void:
+func _spawn_dot(sq: Vector2i, col: Color, delay: float = 0.0) -> void:
 	var mi := MeshInstance3D.new()
 	var cyl := CylinderMesh.new()
 	cyl.top_radius = 0.16
@@ -373,10 +390,11 @@ func _spawn_dot(sq: Vector2i, col: Color) -> void:
 	mi.material_override = _emissive_material(col, 0.9)
 	mi.position = board_to_world(sq) + Vector3(0, 0.07, 0)
 	_highlights.add_child(mi)
+	_pop_in(mi, delay)
 
 
 ## Hollow ring marking a capture.
-func _spawn_ring(sq: Vector2i, col: Color) -> void:
+func _spawn_ring(sq: Vector2i, col: Color, delay: float = 0.0) -> void:
 	var mi := MeshInstance3D.new()
 	var tm := TorusMesh.new()
 	tm.inner_radius = 0.34
@@ -387,6 +405,7 @@ func _spawn_ring(sq: Vector2i, col: Color) -> void:
 	mi.material_override = _emissive_material(col, 0.9)
 	mi.position = board_to_world(sq) + Vector3(0, 0.07, 0)
 	_highlights.add_child(mi)
+	_pop_in(mi, delay)
 
 
 ## Small flat bar used as a distinguishing accent (castle marker).
@@ -418,6 +437,15 @@ func _spawn_best_marker(sq: Vector2i) -> void:
 	mi.material_override = _emissive_material(BESTMOVE_COLOR, 1.6)
 	mi.position = board_to_world(sq) + Vector3(0, 0.10, 0)
 	_best_move.add_child(mi)
+	_pop_in(mi)
+	# Gentle breathing pulse so the coach's suggestion keeps drawing the eye.
+	# Node-bound looping tween: freed together with the marker.
+	var pulse := mi.create_tween()
+	pulse.set_loops()
+	pulse.tween_property(mi, "scale", Vector3.ONE * 1.08, 0.6) \
+		.set_delay(0.2).set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_SINE)
+	pulse.tween_property(mi, "scale", Vector3.ONE, 0.6) \
+		.set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_SINE)
 
 
 ## Thin cyan beam connecting the from/to squares, laid flat just above the board.

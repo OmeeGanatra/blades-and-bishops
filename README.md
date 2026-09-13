@@ -1,11 +1,14 @@
-# Battle Chess (working title)
+# Blades & Bishops
 
 A premium **3D battle-chess** for **iOS & Android**, built in **Godot 4.7**. Play
 normal chess — but when a piece captures another, the two fight it out in a
 choreographed 3D animation, in the spirit of Interplay's 1988 classic.
 
-> ⚠️ "Battle Chess" is likely a protected trademark. This is our internal working
-> title — we ship under an original name. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
+> ⚠️ Renamed from the working title "Battle Chess", which is strongly associated
+> with Interplay's 1988 game and may be a protected mark. A Steam and web check
+> found nothing shipping as "Blades & Bishops" — but that is **not** a trademark
+> clearance search. Run USPTO/EUIPO before spending on art or store setup.
+> See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
 ## Status
 

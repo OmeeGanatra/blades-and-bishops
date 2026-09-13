@@ -1,4 +1,4 @@
-# Battle Chess — Game Design Document
+# Blades & Bishops — Game Design Document
 
 **Platform:** iOS + Android (mobile-first) · **Engine:** Godot 4.3 stable · **Language:** GDScript (statically typed) · **Business model:** Premium, paid upfront (no ads, no IAP, no live-service dependency)
 
@@ -6,7 +6,7 @@
 
 ## 1. Vision & Pillars
 
-Battle Chess is a premium, tactile reimagining of the classic where every capture erupts into a short, characterful 3D combat animation. It plays like real chess — full FIDE-legal rules under the hood — but *feels* like commanding a tiny war on your phone. The target player is the nostalgic adult who remembers Battle Chess (or Archon-style combat chess) and wants a beautiful, no-nonsense, offline-friendly version they can dip into on a commute.
+Blades & Bishops is a premium, tactile reimagining of the classic where every capture erupts into a short, characterful 3D combat animation. It plays like real chess — full FIDE-legal rules under the hood — but *feels* like commanding a tiny war on your phone. The target player is the nostalgic adult who remembers Battle Chess (or Archon-style combat chess) and wants a beautiful, no-nonsense, offline-friendly version they can dip into on a commute.
 
 **Design pillars (every feature is judged against these):**
 

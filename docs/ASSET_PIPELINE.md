@@ -1,4 +1,4 @@
-# Battle Chess — 3D Asset Pipeline
+# Blades & Bishops — 3D Asset Pipeline
 
 Godot 4.3 stable · iOS + Android · GDScript (static typing) · Project root: `/Users/og/Battle Chess`
 
@@ -81,7 +81,7 @@ Every piece ships these clips. Keep names **identical across all pieces** so the
 
 ### Special capture choreographies (battle system)
 
-Battle Chess's signature is per-matchup capture animations. We **do not** author N×N unique fights for MVP. Layered plan:
+Blades & Bishops' signature is per-matchup capture animations. We **do not** author N×N unique fights for MVP. Layered plan:
 
 - **Tier 0 (MVP):** generic `attack_a` + `get_hit`/`death`. Every capture works, looks fine.
 - **Tier 1 (post-MVP):** per-**attacker** signature attacks (`attack_a` already gives this) + per-**defender** signature deaths. Combinatorially that's 6 attacks × 6 deaths = 36 readable pairings from only 12 clips. This is the sweet spot.

@@ -1,4 +1,4 @@
-# Battle Chess — AI Text-to-3D Generation Kit
+# Blades & Bishops — AI Text-to-3D Generation Kit
 
 **Purpose:** ready-to-paste prompts for Meshy / Tripo / Rodin / Luma to generate the 12 "Royal Court"
 character models. Pair every generation with the **post-generation checklist** (§4) — AI output is a

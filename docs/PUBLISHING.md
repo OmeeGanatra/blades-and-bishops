@@ -1,4 +1,4 @@
-# Publishing & Monetization Plan — 3D Battle Chess (Premium, Paid Upfront, No Ads)
+# Publishing & Monetization Plan — 3D Blades & Bishops (Premium, Paid Upfront, No Ads)
 
 **Product:** Premium 3D animated chess game, Godot 4.3, shipping to Apple App Store and Google Play.
 **Model:** Paid upfront, no ads, no IAP. Offline single-player + local play.

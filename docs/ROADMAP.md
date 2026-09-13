@@ -1,4 +1,4 @@
-# Battle Chess — Roadmap (Today → Launch)
+# Blades & Bishops — Roadmap (Today → Launch)
 
 **Anchor date:** 2026-07-01 · **Engine:** Godot 4.3 stable · **Model:** premium paid, offline-first.
 Effort is **relative** (S / M / L / XL story-point-ish sizes), not calendar promises. Milestones are checklist-driven so progress is trackable at a glance.

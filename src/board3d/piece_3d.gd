@@ -76,6 +76,7 @@ func _rebuild() -> void:
 		if packed is PackedScene:
 			var model: Node = (packed as PackedScene).instantiate()
 			add_child(model)
+			_face_enemy(model)
 			_anim_player = _find_animation_player(model)
 			play_anim("idle")
 			return
@@ -84,7 +85,52 @@ func _rebuild() -> void:
 
 	# Procedural combatant placeholder.
 	var is_white: bool = piece_color == ChessTypes.PieceColor.WHITE
-	add_child(PieceMeshFactory.build(piece_type, is_white))
+	var body: Node3D = PieceMeshFactory.build(piece_type, is_white)
+	add_child(body)
+	_face_enemy(body)
+
+
+## Turn the body to face the enemy home rank. Art authors one neutral pose facing
+## +Z (see assets/models/README.md §4) and board_to_world maps rank -> -Z, so +Z
+## already points at White's home: BLACK is correct as authored and WHITE turns
+## 180°. Applied to the body, never to this node, so position tweens are unaffected.
+func _face_enemy(body: Node) -> void:
+	if body is Node3D:
+		(body as Node3D).rotation.y = PI if piece_color == ChessTypes.PieceColor.WHITE else 0.0
+
+
+# Facing tween, killed and replaced on every new turn request.
+var _facing_tween: Tween = null
+
+
+## Turn (yaw only) so the body's authored forward points at `world_pos`.
+## The body child carries the home-facing flip (see _face_enemy), so the root
+## carries the delta — animation clips authored "toward the enemy" then play
+## toward whatever this piece is actually fighting. This is what makes duels
+## read correctly in EVERY direction, not just straight ahead.
+func face_toward(world_pos: Vector3, duration: float = 0.18) -> void:
+	var dir := world_pos - global_position
+	dir.y = 0.0
+	if dir.length() < 0.001:
+		return
+	var body_yaw := PI if piece_color == ChessTypes.PieceColor.WHITE else 0.0
+	_turn_to(atan2(dir.x, dir.z) - body_yaw, duration)
+
+
+## Return to the resting pose: facing the enemy's home rank.
+func face_home(duration: float = 0.25) -> void:
+	_turn_to(0.0, duration)
+
+
+func _turn_to(target_yaw: float, duration: float) -> void:
+	if _facing_tween != null and _facing_tween.is_valid():
+		_facing_tween.kill()
+	var delta := wrapf(target_yaw - rotation.y, -PI, PI)
+	if absf(delta) < 0.01:
+		return
+	_facing_tween = create_tween()
+	_facing_tween.tween_property(self, "rotation:y", rotation.y + delta, duration) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
 
 
 ## Find the model's AnimationPlayer: prefer one named "anim", else the first one.

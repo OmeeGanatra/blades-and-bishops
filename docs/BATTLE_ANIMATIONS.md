@@ -1,6 +1,6 @@
-# Battle Chess — Capture "Battle" Animation System
+# Blades & Bishops — Capture "Battle" Animation System
 
-The soul of Battle Chess: a capture is never a silent disappearance. The
+The soul of Blades & Bishops: a capture is never a silent disappearance. The
 attacking piece walks up, a short choreographed duel plays out, the loser is
 destroyed, and the winner claims the square. This document specifies the design
 of that system, its timing/state machine, its Godot mapping, and the

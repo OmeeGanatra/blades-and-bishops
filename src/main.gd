@@ -17,7 +17,11 @@ const DRAG_LIFT := 0.6           # world-units a dragged piece floats above boar
 # Scene nodes.
 var _board: Board3D
 var _battle: BattleAnimator
+var _fx: BattleFX
 var _camera: Camera3D
+# Debris tint for the piece currently being captured (set just before each
+# battle so _on_battle_impact can color the burst like the dying piece).
+var _impact_debris_color: Color = Color(0.9, 0.87, 0.8)
 var _picker: PromotionPicker
 var _overlay: GameOverlay
 
@@ -107,28 +111,50 @@ func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
+	# A vivid midnight arena instead of the old brown haze: deep indigo above,
+	# a magenta-violet dusk at the horizon. The glossy dark tiles reflect it,
+	# so the color reaches the board without ever tinting the white pieces.
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.06, 0.05, 0.16)
+	sky_mat.sky_horizon_color = Color(0.46, 0.20, 0.52)
+	sky_mat.ground_horizon_color = Color(0.30, 0.14, 0.38)
+	sky_mat.ground_bottom_color = Color(0.04, 0.03, 0.09)
 	var sky := Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
+	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.4
+	env.ambient_light_energy = 0.55
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	# Bloom: every emissive marker, spark and impact flash now actually glows.
+	# Cheap on the mobile renderer; threshold keeps the board itself clean.
+	env.glow_enabled = true
+	env.glow_intensity = 0.65
+	env.glow_bloom = 0.05
+	env.glow_hdr_threshold = 1.1
 	we.environment = env
 	add_child(we)
 
+	# Neutral white key so the black/white armies stay truly black and white.
 	var sun := DirectionalLight3D.new()
 	sun.rotation = Vector3(deg_to_rad(-55), deg_to_rad(-40), 0)
-	sun.light_energy = 1.1
-	sun.light_color = Color(1.0, 0.97, 0.90) # warm key
+	sun.light_energy = 1.25
+	sun.light_color = Color(1.0, 0.99, 0.96)
 	sun.shadow_enabled = true
 	add_child(sun)
 
-	# Cool fill from the opposite side so the far face of pieces isn't crushed.
+	# Cool cyan fill lifts the dark army's far faces off the dark tiles.
 	var fill := DirectionalLight3D.new()
 	fill.rotation = Vector3(deg_to_rad(-24), deg_to_rad(140), 0)
-	fill.light_energy = 0.35
-	fill.light_color = Color(0.82, 0.88, 1.0)
+	fill.light_energy = 0.5
+	fill.light_color = Color(0.55, 0.75, 1.0)
 	add_child(fill)
+
+	# Low magenta rim from behind: a colored edge on every silhouette.
+	var rim := DirectionalLight3D.new()
+	rim.rotation = Vector3(deg_to_rad(-12), deg_to_rad(180), 0)
+	rim.light_energy = 0.3
+	rim.light_color = Color(1.0, 0.45, 0.85)
+	add_child(rim)
 
 	_camera = Camera3D.new()
 	_camera.fov = 48
@@ -139,6 +165,11 @@ func _build_environment() -> void:
 	_camera.position = Vector3(0, 11.0, 9.0)
 	_camera.look_at(Vector3.ZERO, Vector3.UP)
 	_cam_home = _camera.position
+
+	_fx = BattleFX.new()
+	_fx.name = "BattleFX"
+	add_child(_fx)
+	_fx.setup(_camera)
 
 
 func _build_board() -> void:
@@ -403,8 +434,29 @@ func _try_select(sq: Vector2i) -> void:
 	var sp: Piece3D = _pieces.get(sq)
 	if sp:
 		sp.play_anim("select")
+		_select_bounce(sp)
 	Audio.play_select()
 	Haptics.pulse("select")
+
+
+## Quick "at your command" hop so selection is felt, not just shown.
+## Tracked so a glide/drag starting mid-bounce can cancel it cleanly.
+var _bounce_tween: Tween = null
+
+func _select_bounce(piece: Piece3D) -> void:
+	_kill_bounce()
+	var base_y := piece.position.y
+	_bounce_tween = piece.create_tween()
+	_bounce_tween.tween_property(piece, "position:y", base_y + 0.16, 0.09) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	_bounce_tween.tween_property(piece, "position:y", base_y, 0.22) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE)
+
+
+func _kill_bounce() -> void:
+	if _bounce_tween != null and _bounce_tween.is_valid():
+		_bounce_tween.kill()
+	_bounce_tween = null
 
 
 func _clear_selection() -> void:
@@ -419,6 +471,7 @@ func _clear_selection() -> void:
 
 func _begin_drag() -> void:
 	_clear_selection()
+	_kill_bounce()
 	_dragging = true
 	_drag_from = _press_sq
 	_drag_piece = _maybe_drag
@@ -517,10 +570,16 @@ func _perform_move(move: ChessMove) -> void:
 	if move.is_capture:
 		captured = _pieces.get(move.captured_square)
 
+	var battled := false
 	if captured != null and mover != null:
+		battled = true
+		var victim_white := captured.piece_color == ChessTypes.PieceColor.WHITE
+		_impact_debris_color = Color(0.90, 0.87, 0.80) if victim_white else Color(0.16, 0.16, 0.20)
 		await _battle.play_capture(mover, captured, mover.piece_type, captured.piece_type)
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
+		_fx.dust_puff(_board.board_to_world(move.to))
+		_victory_flourish(mover)
 		await _restore_camera()
 	elif mover != null:
 		# Quiet (non-capture) move: the capture case gets its own sound/haptic
@@ -528,7 +587,10 @@ func _perform_move(move: ChessMove) -> void:
 		Audio.play_move()
 		Haptics.pulse("move")
 
-	if mover != null:
+	# After a battle the victor has already settled onto the victim's square, so
+	# a second glide would double-land. Only en passant still needs the glide:
+	# there the settle square (the victim's) is not the destination square.
+	if mover != null and (not battled or move.captured_square != move.to):
 		await _glide(mover, _board.board_to_world(move.to))
 
 	_pieces.erase(move.from)
@@ -542,10 +604,22 @@ func _perform_move(move: ChessMove) -> void:
 		await _relocate_castled_rook(move)
 
 	if move.promotion != -1 and mover != null:
+		_fx.promote_beam(_board.board_to_world(move.to))
 		mover.promote_to(move.promotion)
 
 	Game.apply(move)
 	_board.set_last_move(move.from, move.to)
+
+
+## Brief victory pose after a won battle (reuses the salute-style select clip),
+## dropping back to idle on its own. Fire-and-forget.
+func _victory_flourish(piece: Piece3D) -> void:
+	if not is_instance_valid(piece):
+		return
+	piece.play_anim("select")
+	var t := piece.create_tween()
+	t.tween_interval(0.55)
+	t.tween_callback(func() -> void: piece.play_anim("idle"))
 
 
 func _relocate_castled_rook(move: ChessMove) -> void:
@@ -568,17 +642,71 @@ func _relocate_castled_rook(move: ChessMove) -> void:
 	await _glide(rook, _board.board_to_world(rook_to))
 
 
+## Move a piece with real weight: every piece travels a shallow arc and lands
+## with a micro squash-and-stretch; knights leap high (they jump over pieces,
+## the arc says so) with an anticipation crouch and a dust puff on touchdown.
 func _glide(piece: Piece3D, to_pos: Vector3) -> void:
 	if not is_instance_valid(piece):
 		return
+	_kill_bounce() # a selection hop must not fight the travel arc
+	piece.face_toward(to_pos)
 	piece.play_anim("move")
+	var from := piece.position
+	var base_scale := piece.scale
+	var is_knight := piece.piece_type == ChessTypes.Piece.KNIGHT
+	# Movement is character too: the knight vaults, the rook grinds forward
+	# flat and heavy, the bishop skims, royalty travels with lift and time.
+	var arc_h := 0.4
+	var dur := GLIDE_TIME
+	var heavy := false
+	match piece.piece_type:
+		ChessTypes.Piece.KNIGHT:
+			arc_h = 1.2; dur = 0.44
+		ChessTypes.Piece.ROOK:
+			arc_h = 0.05; dur = 0.42; heavy = true
+		ChessTypes.Piece.BISHOP:
+			arc_h = 0.16; dur = 0.26
+		ChessTypes.Piece.QUEEN:
+			arc_h = 0.5; dur = 0.34
+		ChessTypes.Piece.KING:
+			arc_h = 0.22; dur = 0.4
+
 	var tween := create_tween()
-	tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-	tween.tween_property(piece, "position", to_pos + Vector3(0, 0.35, 0), GLIDE_TIME * 0.5)
-	tween.tween_property(piece, "position", to_pos, GLIDE_TIME * 0.5)
+	if is_knight:
+		# Anticipation: quick crouch before the leap.
+		tween.tween_property(piece, "scale", base_scale * Vector3(1.08, 0.84, 1.08), 0.08) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	# Parabolic arc from -> to.
+	var fly := func(f: float) -> void:
+		if is_instance_valid(piece):
+			var p := from.lerp(to_pos, f)
+			p.y += arc_h * 4.0 * f * (1.0 - f)
+			piece.position = p
+	tween.tween_method(fly, 0.0, 1.0, dur) \
+		.set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_SINE)
+	if is_knight:
+		# Un-crouch in the air, alongside the arc.
+		tween.parallel().tween_property(piece, "scale", base_scale, dur * 0.4) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	# Touchdown FX exactly when the arc ends, then a firm micro-squash.
+	var land := func() -> void:
+		if is_knight:
+			_fx.dust_puff(to_pos)
+			_fx.shake(0.12)
+		elif heavy:
+			_fx.dust_puff(to_pos, 1.3)
+			_fx.shake(0.18)
+	tween.tween_callback(land)
+	tween.tween_property(piece, "scale", base_scale * Vector3(1.07, 0.86, 1.07), 0.05) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	tween.tween_property(piece, "scale", base_scale, 0.12) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
 	await tween.finished
 	if is_instance_valid(piece):
+		piece.scale = base_scale
+		piece.position = to_pos
 		piece.play_anim("idle")
+		piece.face_home()
 
 
 # ----------------------------------------------------------------------------
@@ -588,24 +716,18 @@ func _glide(piece: Piece3D, to_pos: Vector3) -> void:
 func _ai_choose() -> ChessMove:
 	var holder: Array = [null]
 	var thread := Thread.new()
-	thread.start(_ai_worker.bind(Game.board, Game.ai, _ai_budget(), holder))
+	thread.start(_ai_worker.bind(Game.board, Game.ai, ChessAI.caps_for(Game.difficulty), holder))
 	while thread.is_alive():
 		await get_tree().process_frame
 	thread.wait_to_finish()
 	return holder[0]
 
 
-func _ai_worker(brd: ChessBoard, ai: ChessAI, budget: int, holder: Array) -> void:
-	holder[0] = ai.choose_move_timed(brd, budget)
-
-
-func _ai_budget() -> int:
-	match Game.difficulty:
-		0: return 150
-		1: return 400
-		2: return 900
-		3: return 1800
-	return 900
+## `caps` is [max_millis, max_depth] straight from ChessAI.caps_for(). Both are
+## passed through: dropping the depth cap here is what previously let every
+## level search to choose_move_timed()'s default depth.
+func _ai_worker(brd: ChessBoard, ai: ChessAI, caps: Array, holder: Array) -> void:
+	holder[0] = ai.choose_move_timed(brd, caps[0], caps[1])
 
 
 # ----------------------------------------------------------------------------
@@ -689,6 +811,7 @@ func _on_settings_pressed() -> void:
 func _on_settings_changed() -> void:
 	_board.set_show_coordinates(Settings.show_coordinates)
 	_board.colorblind = Settings.colorblind
+	_fx.reduced_motion = Settings.reduced_motion
 
 
 func _apply_battle_speed() -> void:
@@ -725,7 +848,7 @@ func _on_battle_focus(midpoint: Vector3) -> void:
 	# ever risking a broken frame. Restored by _restore_camera() afterwards.
 	_cam_dollied = true
 	var framed: Vector3 = midpoint + Vector3(0, 4.6, 4.2)
-	var target: Vector3 = _cam_home.lerp(framed, 0.33)
+	var target: Vector3 = _cam_home.lerp(framed, 0.42)
 	var tw := create_tween()
 	tw.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	tw.tween_property(_camera, "position", target, 0.35)
@@ -741,9 +864,25 @@ func _restore_camera() -> void:
 	await tw.finished
 
 
-func _on_battle_impact(_impact_position: Vector3, _attacker_type: int) -> void:
+# Impact accent per attacker, matching the animator's signature flash colors.
+const IMPACT_COLORS := {
+	ChessTypes.Piece.PAWN: Color(1.0, 0.55, 0.30),
+	ChessTypes.Piece.KNIGHT: Color(1.0, 0.45, 0.25),
+	ChessTypes.Piece.BISHOP: Color(0.60, 0.80, 1.0),
+	ChessTypes.Piece.ROOK: Color(0.90, 0.65, 0.40),
+	ChessTypes.Piece.QUEEN: Color(0.80, 0.50, 1.0),
+	ChessTypes.Piece.KING: Color(1.0, 0.90, 0.50),
+}
+
+
+func _on_battle_impact(impact_position: Vector3, attacker_type: int) -> void:
 	Haptics.pulse("impact")
 	Audio.play_capture()
+	# The hit frame: each attacker detonates its own signature (sparks, rings,
+	# dust, debris, flash, shake, hitstop tuned per piece) so no two matchups
+	# feel alike. This is the moment the whole battle sells.
+	var col: Color = IMPACT_COLORS.get(attacker_type, Color(1.0, 0.75, 0.35))
+	_fx.signature_impact(attacker_type, impact_position, col, _impact_debris_color)
 
 
 # ----------------------------------------------------------------------------
@@ -855,6 +994,7 @@ func _on_check(side_in_check: int) -> void:
 	_overlay.pulse_check()
 	Audio.play_check()
 	Haptics.pulse("error")
+	_fx.shake(0.30)
 	var who := "White" if side_in_check == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s — Check!" % who
 
@@ -867,14 +1007,44 @@ func _on_game_over(result: String) -> void:
 			_status_label.text = "Checkmate — White wins!"
 			_overlay.show_result("Checkmate", "White wins")
 			Audio.play_checkmate()
+			_topple_king(ChessTypes.PieceColor.BLACK)
 		"black":
 			_status_label.text = "Checkmate — Black wins!"
 			_overlay.show_result("Checkmate", "Black wins")
 			Audio.play_checkmate()
+			_topple_king(ChessTypes.PieceColor.WHITE)
 		_:
 			_status_label.text = "Draw"
 			_overlay.show_result("Draw", "It's a stalemate")
 			Audio.play_ui()
+
+
+## Checkmate finisher: the beaten king wobbles, then keels over with a bounce,
+## a dust burst and a board shudder. Pure theatre, pure win.
+func _topple_king(loser_color: int) -> void:
+	if Settings.reduced_motion:
+		return
+	for sq in _pieces:
+		var p: Piece3D = _pieces[sq]
+		if p == null or not is_instance_valid(p):
+			continue
+		if p.piece_type != ChessTypes.Piece.KING or p.piece_color != loser_color:
+			continue
+		var start_basis := p.basis
+		var axis := Vector3(1, 0, 0.35).normalized()
+		var t := p.create_tween()
+		var tip := func(a: float) -> void:
+			if is_instance_valid(p):
+				p.basis = Basis(axis, a) * start_basis
+		t.tween_method(tip, 0.0, deg_to_rad(96.0), 0.9) \
+			.set_delay(0.3).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE)
+		var thud := func() -> void:
+			if is_instance_valid(p):
+				_fx.dust_puff(p.position, 1.5)
+			_fx.shake(0.45)
+			Haptics.pulse("impact")
+		t.parallel().tween_callback(thud).set_delay(0.62)
+		return
 
 
 func _check_initial_over() -> void:

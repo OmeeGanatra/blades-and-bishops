@@ -1,6 +1,6 @@
 class_name BattleAnimator
 extends Node
-## Orchestrates the capture "battle" choreography that is the soul of Battle Chess.
+## Orchestrates the capture "battle" choreography that is the soul of Blades & Bishops.
 ##
 ## A capture is never a silent vanish: the attacker approaches the defender, a
 ## short signature fight plays, the defender is destroyed, and the attacker
@@ -40,7 +40,7 @@ signal battle_impact(impact_position: Vector3, attacker_type: int)
 @export var instant: bool = false
 
 # --- Baseline phase durations (seconds, before speed_scale) ---
-const APPROACH_TIME: float = 0.45
+const APPROACH_TIME: float = 0.70
 const WINDUP_TIME: float = 0.20
 const CLASH_TIME: float = 0.60
 const DEFEAT_TIME: float = 0.40
@@ -59,6 +59,10 @@ var _default_descriptor: Dictionary = _make_default_descriptor()
 # --- Skip support for the currently-playing capture ---
 var _active_tween: Tween = null
 var _skip_requested: bool = false
+# True once the defender has been hit-flashed this capture (the clash flashes on
+# the hit frame; the defeat only flashes if no placeholder clash ran, e.g. when
+# a real attacker clip played but the defender has no death clip yet).
+var _flashed_defender: bool = false
 # The AnimationPlayer + clip currently being awaited (real-clip path), if any.
 # skip_current() seeks these to their end so the awaited animation_finished
 # resolves immediately. Cleared whenever no real clip is in flight.
@@ -94,6 +98,7 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 
 	var descriptor: Dictionary = _resolve_descriptor(attacker_type, defender_type)
 	_skip_requested = false
+	_flashed_defender = false
 	_active_anim = null
 	_active_anim_clip = ""
 
@@ -105,14 +110,37 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 		return
 
 	# --- APPROACH ---
+	# Square up: the attacker turns toward its victim before closing in, so the
+	# strike plays in the true direction of the fight (duck-typed: bare Node3Ds
+	# in tests have no facing API and simply skip this).
+	if defender != null and attacker.has_method("face_toward"):
+		attacker.face_toward(defender.global_position)
 	var approach_mode: String = String(descriptor.get("approach", "walk"))
 	if defender != null and approach_mode == "walk":
+		# ART SEAM: walk the attacker in on its own locomotion clip when the model
+		# carries one, so closing the distance reads as steps and not a slide.
+		# Guarded exactly like the clash seam, so art-free pieces are unaffected.
+		var walk_clip: String = String(descriptor.get("approach_clip", "move"))
+		var walker: AnimationPlayer = _clip_player(attacker, walk_clip)
+		if walker != null:
+			walker.play(walk_clip, -1.0, maxf(speed_scale, 0.01))
 		var standoff: Vector3 = _standoff_point(attacker.global_position, defender.global_position)
-		await _tween_to(attacker, standoff, APPROACH_TIME, Tween.EASE_OUT, Tween.TRANS_CUBIC)
+		await _tween_to(attacker, standoff, _override(descriptor, "approach_time", APPROACH_TIME),
+			Tween.EASE_OUT, Tween.TRANS_CUBIC)
+		if walker != null and walker.current_animation == walk_clip:
+			if walker.has_animation("idle"):
+				walker.play("idle")
+			else:
+				walker.stop()
 	# Ranged attackers (approach == "none") stay put.
 
 	# --- WINDUP ---
+	# The face-off beat: the defender spins to meet its attacker. Its death clip
+	# topples "backward" in body space, so this one turn makes every death fall
+	# away from the blow no matter where it came from.
 	if defender != null:
+		if defender.has_method("face_toward"):
+			defender.face_toward(attacker.global_position, 0.14)
 		battle_focus.emit((attacker.global_position + defender.global_position) * 0.5)
 	await _wait(_dur(_override(descriptor, "windup", WINDUP_TIME)))
 
@@ -122,16 +150,33 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 	# placeholder lunge. Either path emits battle_impact once on the hit frame.
 	var clash_time: float = _dur(_override(descriptor, "clash", CLASH_TIME))
 	var impact_frac: float = clampf(_override(descriptor, "impact_at", 0.55), 0.0, 1.0)
+	var flash: Color = descriptor.get("flash_color", Color(1.0, 0.3, 0.2))
 	var attacker_clip: String = String(descriptor.get("attacker_clip", ""))
+	var defender_clip: String = String(descriptor.get("defender_clip", ""))
 	var clash_anim: AnimationPlayer = _clip_player(attacker, attacker_clip)
+	# The 1988 rule: action is SIMULTANEOUS. When both sides have real clips,
+	# the defender's death starts on the hit frame, not after the attacker has
+	# politely finished. Armed via a one-shot on our own impact signal.
+	var death_started_early: Array = [false]
+	if clash_anim != null and bool(descriptor.get("sync_defeat", true)):
+		var death_anim: AnimationPlayer = _clip_player(defender, defender_clip)
+		if death_anim != null:
+			var start_death := func(_pos: Vector3, _t: int) -> void:
+				if is_instance_valid(death_anim) and death_anim.has_animation(defender_clip):
+					death_anim.play(defender_clip, -1.0, maxf(speed_scale, 0.01))
+					death_started_early[0] = true
+			battle_impact.connect(start_death, CONNECT_ONE_SHOT)
 	if clash_anim != null:
 		# Real clip: drive the AnimationPlayer, honoring speed_scale, and await it.
+		# The defender ref rides along so the hit frame still lands a flash + a
+		# root-space knock even when the strike itself is authored art.
 		var impact_pos: Vector3 = attacker.global_position
 		if defender != null:
 			impact_pos = (attacker.global_position + defender.global_position) * 0.5
-		await _play_real_clip(clash_anim, attacker_clip, impact_frac, impact_pos, attacker_type)
+		await _play_real_clip(clash_anim, attacker_clip, impact_frac, impact_pos, attacker_type,
+			defender, flash)
 	elif defender != null:
-		await _placeholder_clash(attacker, defender, clash_time, impact_frac, attacker_type)
+		await _placeholder_clash(attacker, defender, clash_time, impact_frac, attacker_type, flash)
 	else:
 		# Ranged attacker with no defender node and no clip: still fire the impact
 		# at the descriptor fraction so haptics/SFX stay wired, then hold the beat.
@@ -144,19 +189,35 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 	# when the defender model exposes an AnimationPlayer carrying it; otherwise
 	# fall back to the Tween placeholder dissolve.
 	if defender != null:
-		var flash: Color = descriptor.get("flash_color", Color(1.0, 0.3, 0.2))
-		var defender_clip: String = String(descriptor.get("defender_clip", ""))
 		var defeat_anim: AnimationPlayer = _clip_player(defender, defender_clip)
-		if defeat_anim != null:
+		if defeat_anim != null and death_started_early[0]:
+			# Death has been running since the hit frame — just ride out its tail.
+			if defeat_anim.is_playing() and defeat_anim.current_animation == defender_clip:
+				_active_anim = defeat_anim
+				_active_anim_clip = defender_clip
+				if _skip_requested:
+					defeat_anim.seek(defeat_anim.get_animation(defender_clip).length, true)
+				else:
+					await defeat_anim.animation_finished
+				_clear_active_anim(defeat_anim)
+		elif defeat_anim != null:
 			await _play_real_clip(defeat_anim, defender_clip, -1.0, Vector3.ZERO, attacker_type)
 		else:
-			await _placeholder_defeat(defender, _dur(_override(descriptor, "defeat", DEFEAT_TIME)), flash)
+			# Knock the loser back along the blow's direction as it tumbles.
+			var away: Vector3 = defender.global_position - attacker.global_position
+			away.y = 0.0
+			away = away.normalized() if away.length() > 0.001 else Vector3.FORWARD
+			await _placeholder_defeat(defender, _dur(_override(descriptor, "defeat", DEFEAT_TIME)), flash, away)
 
 	# --- CLEANUP ---
 	_emit_finished_deferred(defender)
 
 	# --- SETTLE ---
-	await _tween_to(attacker, target_pos, SETTLE_TIME, Tween.EASE_IN_OUT, Tween.TRANS_SINE)
+	# The victor claims the square with a small triumphant hop, not a flat slide,
+	# then turns back to its resting stance.
+	await _settle_hop(attacker, target_pos, _dur(SETTLE_TIME))
+	if attacker.has_method("face_home"):
+		attacker.face_home()
 
 	# --- RESUME --- (control returns to caller when this coroutine returns)
 
@@ -228,38 +289,57 @@ static func _make_default_descriptor() -> Dictionary:
 ## Built-in signatures + a few marquee pairs. All optional to override; these
 ## exist so the placeholder already feels differentiated per piece.
 func _register_builtin_matchups() -> void:
+	# Tempo IS character: with real clips the strike length is authored, so the
+	# approach_time/windup knobs below are what separate a scrappy pawn shank
+	# from a rook's slow dreadful stomp or a king's ceremonial duel.
 	register_signature(ChessTypes.Piece.PAWN, {
 		"id": "pawn_jab", "attacker_clip": "attack_jab", "defender_clip": "die",
-		"approach": "walk", "impact_at": 0.6, "flash_color": Color(1.0, 0.4, 0.3),
+		"approach": "walk", "approach_time": 0.5, "windup": 0.12,
+		"impact_at": 0.64, "flash_color": Color(1.0, 0.4, 0.3),
 	})
 	register_signature(ChessTypes.Piece.KNIGHT, {
 		"id": "knight_charge", "attacker_clip": "attack_charge", "defender_clip": "die",
-		"approach": "walk", "impact_at": 0.7, "clash": 0.5, "flash_color": Color(1.0, 0.35, 0.25),
+		"approach": "walk", "approach_time": 0.38, "windup": 0.05,
+		"impact_at": 0.62, "clash": 0.5, "flash_color": Color(1.0, 0.35, 0.25),
 	})
+	# Bishop and queen now STRIDE to their victim and unload point-blank —
+	# the 1988 way. (A ranged "none" cast across five squares read as nothing.)
 	register_signature(ChessTypes.Piece.BISHOP, {
 		"id": "bishop_zap", "attacker_clip": "cast_bolt", "defender_clip": "die_burn",
-		"approach": "none", "impact_at": 0.5, "flash_color": Color(0.6, 0.8, 1.0),
+		"approach": "walk", "approach_time": 0.65, "windup": 0.22,
+		"impact_at": 0.5, "flash_color": Color(0.6, 0.8, 1.0),
 	})
 	register_signature(ChessTypes.Piece.ROOK, {
 		"id": "rook_golem", "attacker_clip": "attack_slam", "defender_clip": "die_squash",
-		"approach": "walk", "impact_at": 0.65, "clash": 0.75, "defeat": 0.5,
+		"approach": "walk", "approach_time": 1.05, "windup": 0.42,
+		"impact_at": 0.62, "clash": 0.75, "defeat": 0.5,
 		"flash_color": Color(0.8, 0.6, 0.4),
 	})
 	register_signature(ChessTypes.Piece.QUEEN, {
 		"id": "queen_cast", "attacker_clip": "cast_vortex", "defender_clip": "die_dissolve",
-		"approach": "none", "impact_at": 0.55, "flash_color": Color(0.8, 0.5, 1.0),
+		"approach": "walk", "approach_time": 0.75, "windup": 0.30,
+		"impact_at": 0.55, "flash_color": Color(0.8, 0.5, 1.0),
 	})
 	register_signature(ChessTypes.Piece.KING, {
 		"id": "king_duel", "attacker_clip": "attack_duel", "defender_clip": "die",
-		"approach": "walk", "impact_at": 0.7, "windup": 0.35, "clash": 0.8,
-		"flash_color": Color(1.0, 0.9, 0.5),
+		"approach": "walk", "approach_time": 0.9, "windup": 0.5,
+		"impact_at": 0.65, "clash": 0.8, "flash_color": Color(1.0, 0.9, 0.5),
 	})
 
-	# Marquee bespoke pair: the classic cavalry-tramples-pawn gag.
+	# Marquee bespoke pairs — the 1988 gags.
+	# Cavalry tramples the pawn flat.
 	register_matchup(ChessTypes.Piece.KNIGHT, ChessTypes.Piece.PAWN, {
 		"id": "knight_tramples_pawn", "attacker_clip": "attack_charge",
-		"defender_clip": "die_squash", "approach": "walk", "impact_at": 0.65,
-		"flash_color": Color(1.0, 0.4, 0.3),
+		"defender_clip": "die_squash", "approach": "walk", "approach_time": 0.38,
+		"windup": 0.05, "impact_at": 0.62, "flash_color": Color(1.0, 0.4, 0.3),
+	})
+	# The golem EATS the queen (the most famous capture in the 1988 original).
+	# Her dissolve starts on the grab thanks to sync_defeat, so she is sucked
+	# into the maw as it gulps.
+	register_matchup(ChessTypes.Piece.ROOK, ChessTypes.Piece.QUEEN, {
+		"id": "rook_devours_queen", "attacker_clip": "attack_devour",
+		"defender_clip": "die_dissolve", "approach": "walk", "approach_time": 1.05,
+		"windup": 0.5, "impact_at": 0.5, "flash_color": Color(0.85, 0.55, 1.0),
 	})
 
 
@@ -288,7 +368,9 @@ func _clip_player(node: Node3D, clip: String) -> AnimationPlayer:
 ## If `impact_frac` >= 0, emits battle_impact once after impact_frac * length of
 ## playback (scaled by speed_scale); pass a negative frac to skip the impact
 ## emit (used by the DEFEAT/death clip, which fires no new impact).
-func _play_real_clip(anim: AnimationPlayer, clip: String, impact_frac: float, impact_pos: Vector3, attacker_type: int) -> void:
+## When `defender` is given, the hit frame also flashes it and knocks its root
+## back a touch — clips animate joints, so root-space juice layers cleanly.
+func _play_real_clip(anim: AnimationPlayer, clip: String, impact_frac: float, impact_pos: Vector3, attacker_type: int, defender: Node3D = null, flash: Color = Color(1.0, 0.3, 0.2)) -> void:
 	# Register as the active clip so skip_current() can seek it to the end.
 	_active_anim = anim
 	_active_anim_clip = clip
@@ -312,6 +394,9 @@ func _play_real_clip(anim: AnimationPlayer, clip: String, impact_frac: float, im
 		var length: float = anim.get_animation(clip).length
 		var impact_wall_time: float = (length * impact_frac) / speed
 		await _wait(impact_wall_time)
+		if defender != null:
+			_flash_defender(defender, flash)
+			_knock_root(defender, impact_pos)
 		battle_impact.emit(impact_pos, attacker_type)
 
 	# Await the rest of the animation (or resolve immediately if skipped meanwhile).
@@ -335,69 +420,141 @@ func _clear_active_anim(anim: AnimationPlayer) -> void:
 # Placeholder (art-free) choreography — driven purely by Tween
 # ---------------------------------------------------------------------------
 
-## Attacker lunges toward the defender and recoils — the "clash".
-## Emits battle_impact once at the lunge apex (the moment the tween reaches the
-## lunge point), using `impact_frac` only to keep the API symmetric — the apex is
-## the natural hit frame for the placeholder regardless of the descriptor value.
-func _placeholder_clash(attacker: Node3D, defender: Node3D, duration: float, _impact_frac: float, attacker_type: int) -> void:
+## The "clash", with real animation principles: anticipation (crouch + pull
+## back), an explosive lunge with stretch, the hit, then a recoil that
+## overshoots home and settles. Emits battle_impact once at the lunge apex —
+## the natural hit frame for the placeholder regardless of impact_frac.
+func _placeholder_clash(attacker: Node3D, defender: Node3D, duration: float, _impact_frac: float, attacker_type: int, flash: Color) -> void:
 	var origin: Vector3 = attacker.global_position
-	var toward: Vector3 = (defender.global_position - origin)
-	if toward.length() > 0.001:
-		toward = toward.normalized() * (toward.length() * 0.65)
+	var base_scale: Vector3 = attacker.scale
+	var dirn: Vector3 = (defender.global_position - origin)
+	var toward: Vector3 = Vector3.ZERO
+	if dirn.length() > 0.001:
+		toward = dirn.normalized() * (dirn.length() * 0.65)
+		dirn = dirn.normalized()
 	var lunge_point: Vector3 = origin + toward
 
 	var t: Tween = _new_tween()
-	# Lunge in (fast), then recoil back to origin (slightly slower).
-	t.tween_property(attacker, "global_position", lunge_point, duration * 0.4) \
-		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
-	# ART SEAM: fire the impact at the apex, between the lunge-in and the recoil.
-	t.tween_callback(func() -> void: battle_impact.emit(lunge_point, attacker_type))
-	t.tween_property(attacker, "global_position", origin, duration * 0.6) \
+	# ANTICIPATION: crouch low and coil back, telegraphing the strike.
+	t.tween_property(attacker, "global_position", origin - dirn * 0.16, duration * 0.3) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	t.parallel().tween_property(attacker, "scale",
+		base_scale * Vector3(1.10, 0.82, 1.10), duration * 0.3) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	# LUNGE: explode forward, stretching along the leap.
+	t.tween_property(attacker, "global_position", lunge_point, duration * 0.22) \
+		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_CUBIC)
+	t.parallel().tween_property(attacker, "scale",
+		base_scale * Vector3(0.90, 1.18, 0.90), duration * 0.22) \
+		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	# IMPACT: fire the hook and flash the defender white-hot on the hit frame.
+	var on_hit := func() -> void:
+		_flash_defender(defender, flash)
+		battle_impact.emit(lunge_point, attacker_type)
+	t.tween_callback(on_hit)
+	# RECOIL: spring back past home and settle, squash releasing on the way.
+	t.tween_property(attacker, "global_position", origin, duration * 0.48) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
+	t.parallel().tween_property(attacker, "scale", base_scale, duration * 0.48) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BACK)
 	await _await_tween(t)
+	attacker.scale = base_scale
 
 
-## Defender shakes, flashes, and scales to zero — the "death".
-func _placeholder_defeat(defender: Node3D, duration: float, flash: Color) -> void:
+## The "death": the loser is knocked back along the blow, topples over, and
+## sinks away — far more physical than the old shake-and-shrink.
+func _placeholder_defeat(defender: Node3D, duration: float, flash: Color, away: Vector3) -> void:
 	var base_scale: Vector3 = defender.scale
 	var base_pos: Vector3 = defender.global_position
+	var start_basis: Basis = defender.basis
+	# Topple axis: horizontal, perpendicular to the knockback direction.
+	var axis: Vector3 = away.cross(Vector3.UP)
+	axis = axis.normalized() if axis.length() > 0.001 else Vector3.RIGHT
 
-	# Flash: modulate any GeoInstance3D-derived visual if present; falls back to
-	# a harmless no-op when the node has no such property.
-	_apply_flash(defender, flash)
+	if not _flashed_defender:
+		_flash_defender(defender, flash)
 
 	var t: Tween = _new_tween()
 	t.set_parallel(true)
-	# Quick positional shake via a few chained offsets on a nested (non-parallel) sub-tween.
-	var shake: Tween = _new_tween()
-	shake.set_parallel(false)
-	var steps: int = 5
-	var amp: float = 0.08
-	for i in steps:
-		var jitter: Vector3 = Vector3(randf_range(-amp, amp), 0.0, randf_range(-amp, amp))
-		shake.tween_property(defender, "global_position", base_pos + jitter, duration / float(steps + 1))
-	shake.tween_property(defender, "global_position", base_pos, duration / float(steps + 1))
-	# Scale to zero in parallel with the shake.
-	t.tween_property(defender, "scale", Vector3.ZERO, duration) \
-		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_BACK)
+	# Knocked back and slightly airborne...
+	t.tween_property(defender, "global_position",
+		base_pos + away * 0.55 + Vector3(0, 0.10, 0), duration * 0.5) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	# ...while tipping over backwards (axis-angle over the start basis, so any
+	# authored facing is preserved under the fall)...
+	var tip := func(a: float) -> void:
+		if is_instance_valid(defender):
+			defender.basis = Basis(axis, -a) * start_basis
+	t.tween_method(tip, 0.0, deg_to_rad(102.0), duration * 0.55) \
+		.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	# ...then collapsing to nothing as it hits the ground.
+	t.tween_property(defender, "scale", Vector3.ONE * 0.001, duration * 0.6) \
+		.set_delay(duration * 0.4).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
 
 	await _await_tween(t)
-	# Restore scale in case the integrator reuses the node (it normally frees it).
+	# Hide before restoring transforms so the corpse never pops back into view
+	# while the victor settles (the integrator frees it after play_capture).
+	defender.visible = false
 	defender.scale = base_scale
+	defender.basis = start_basis
 
 
-## Best-effort hit flash. Sets modulate/albedo where such a property exists,
-## otherwise does nothing — safe for a bare Node3D or a MeshInstance3D.
-func _apply_flash(node: Node3D, flash: Color) -> void:
+## Victory hop onto the claimed square: a small arc with a firm landing.
+func _settle_hop(attacker: Node3D, target: Vector3, duration: float) -> void:
+	var from: Vector3 = attacker.global_position
+	var t: Tween = _new_tween()
+	var hop := func(f: float) -> void:
+		if is_instance_valid(attacker):
+			var p: Vector3 = from.lerp(target, f)
+			p.y += 0.45 * 4.0 * f * (1.0 - f)
+			attacker.global_position = p
+	t.tween_method(hop, 0.0, 1.0, duration) \
+		.set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_SINE)
+	await _await_tween(t)
+	if is_instance_valid(attacker):
+		attacker.global_position = target
+
+
+## White-hot hit flicker on every visual surface of the defender. The old
+## version checked only the root node — which is a bare Node3D for Piece3D, so
+## it never fired; this walks the mesh children. The override clears itself
+## after a beat so the death animation plays in the piece's own materials.
+func _flash_defender(node: Node3D, flash: Color) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	_flashed_defender = true
+	var hot := Color(minf(flash.r + 0.6, 1.0), minf(flash.g + 0.6, 1.0), minf(flash.b + 0.6, 1.0))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = hot
+	mat.emission_enabled = true
+	mat.emission = flash
+	mat.emission_energy_multiplier = 2.6
+	var targets: Array[Node] = node.find_children("*", "GeometryInstance3D", true, false)
 	if node is GeometryInstance3D:
-		var geo: GeometryInstance3D = node
-		# Instance-level override so we do not mutate a shared material.
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = flash
-		mat.emission_enabled = true
-		mat.emission = flash
-		geo.material_override = mat
-	# TODO(art): route flash to the real material/shader parameter of the model.
+		targets.append(node)
+	for g in targets:
+		(g as GeometryInstance3D).material_override = mat
+	var unflash := func() -> void:
+		for g in targets:
+			if is_instance_valid(g) and (g as GeometryInstance3D).material_override == mat:
+				(g as GeometryInstance3D).material_override = null
+	get_tree().create_timer(0.16).timeout.connect(unflash)
+
+
+## Small root-space knockback punch at the hit frame, layered over whatever the
+## death clip does with the joints. Untracked tween: never steals the skip.
+func _knock_root(defender: Node3D, from_pos: Vector3) -> void:
+	if defender == null or not is_instance_valid(defender):
+		return
+	var home: Vector3 = defender.global_position
+	var away: Vector3 = home - from_pos
+	away.y = 0.0
+	away = away.normalized() if away.length() > 0.001 else Vector3.FORWARD
+	var t: Tween = create_tween()
+	t.tween_property(defender, "global_position", home + away * 0.18, 0.08) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	t.tween_property(defender, "global_position", home, 0.20) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
 
 
 # ---------------------------------------------------------------------------

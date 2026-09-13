@@ -35,13 +35,19 @@ func _initialize() -> void:
 			_check(h > 0.2 and h <= 1.8, "%s: height %.2f sane" % [tag, h])
 			node.free()
 
-	# 2) Piece3D falls back to procedural (no .glb yet) and exposes the anim seam.
-	_check(not ResourceLoader.exists("res://assets/models/white_knight.glb"),
-		"no real model present yet (procedural fallback path)")
+	# 2) Piece3D mounts the real .glb and exposes a live AnimationPlayer seam.
+	_check(ResourceLoader.exists("res://assets/models/white_knight.glb"),
+		"real model present (assets/models/white_knight.glb)")
 	var p := Piece3D.new()
 	p.setup(ChessTypes.PieceColor.WHITE, ChessTypes.Piece.KNIGHT, Vector2i(1, 0))
-	_check(p.get_child_count() > 0, "Piece3D builds a placeholder body")
-	_check(p.get_animation_player() == null, "placeholder has no AnimationPlayer (null seam)")
+	_check(p.get_child_count() > 0, "Piece3D builds a body")
+	var ap := p.get_animation_player()
+	_check(ap != null, "real model exposes an AnimationPlayer (art seam live)")
+	_check(ap != null and ap.has_animation("attack_charge"),
+		"knight carries its attacker clip (attack_charge)")
+	_check(ap != null and ap.has_animation("die_squash"),
+		"knight carries a death clip it can be killed with (die_squash)")
+	_check(ap != null and ap.has_animation("idle"), "knight carries an idle clip")
 	# promotion rebuilds cleanly
 	p.promote_to(ChessTypes.Piece.QUEEN)
 	_check(p.piece_type == ChessTypes.Piece.QUEEN and p.get_child_count() > 0, "promote_to rebuilds body")
