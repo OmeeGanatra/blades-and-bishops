@@ -11,15 +11,15 @@ signal rematch_requested
 const _LAYER: int = 128
 
 # Colors.
-const _DIM_COLOR: Color = Color(0.02, 0.03, 0.06, 0.72)
-const _PANEL_COLOR: Color = Color(0.09, 0.11, 0.16, 0.96)
-const _PANEL_BORDER: Color = Color(0.55, 0.62, 0.85, 0.85)
-const _TITLE_COLOR: Color = Color(0.97, 0.98, 1.0, 1.0)
-const _SUBTITLE_COLOR: Color = Color(0.75, 0.80, 0.92, 1.0)
-const _BTN_COLOR: Color = Color(0.20, 0.44, 0.86, 1.0)
-const _BTN_HOVER: Color = Color(0.28, 0.53, 0.95, 1.0)
-const _BTN_PRESSED: Color = Color(0.15, 0.34, 0.70, 1.0)
-const _BTN_TEXT: Color = Color(0.98, 0.99, 1.0, 1.0)
+const _DIM_COLOR: Color = Color(0.015, 0.01, 0.04, 0.74)
+const _PANEL_COLOR: Color = Color(0.065, 0.06, 0.115, 0.96)
+const _PANEL_BORDER: Color = Color(0.56, 0.43, 0.20, 0.9)
+const _TITLE_COLOR: Color = Color(0.97, 0.94, 0.86, 1.0)
+const _SUBTITLE_COLOR: Color = Color(0.78, 0.74, 0.68, 1.0)
+const _BTN_COLOR: Color = Color(0.42, 0.31, 0.13, 1.0)
+const _BTN_HOVER: Color = Color(0.52, 0.39, 0.16, 1.0)
+const _BTN_PRESSED: Color = Color(0.55, 0.28, 0.14, 1.0)
+const _BTN_TEXT: Color = Color(1.0, 0.94, 0.80, 1.0)
 const _VIGNETTE_COLOR: Color = Color(0.85, 0.08, 0.10, 1.0)
 
 const _VIGNETTE_PEAK_ALPHA: float = 0.42
@@ -84,6 +84,7 @@ func _ready() -> void:
 	_title_label.text = ""
 	_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_title_label.theme_type_variation = "TitleLabel"
 	_title_label.add_theme_font_size_override("font_size", 64)
 	_title_label.add_theme_color_override("font_color", _TITLE_COLOR)
 	vbox.add_child(_title_label)

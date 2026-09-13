@@ -33,10 +33,8 @@ var _overlay: GameOverlay
 # HUD.
 var _status_label: Label
 var _undo_btn: Button
-var _mode_btn: Button
-var _diff_btn: Button
-var _speed_btn: Button
 var _settings_btn: Button
+var _menu_sheet: Control
 var _cam_home: Vector3
 var _cam_dollied: bool = false
 var _settings_panel: SettingsPanel
@@ -73,6 +71,7 @@ func _ready() -> void:
 	_build_board()
 	_build_ui_overlays()
 	_build_hud()
+	_force_theme()
 
 	Game.turn_changed.connect(_on_turn_changed)
 	Game.check.connect(_on_check)
@@ -111,6 +110,19 @@ func _ready() -> void:
 # ----------------------------------------------------------------------------
 # Scene construction
 # ----------------------------------------------------------------------------
+
+## Window.theme does not reliably propagate across CanvasLayer boundaries
+## (type variations and theme defaults were falling back to the engine theme),
+## so the theme is pinned directly onto every top-level Control of every UI
+## layer. New layers built later (none today) would need the same treatment.
+func _force_theme() -> void:
+	var ui_theme := UiTheme.build()
+	for child in get_children():
+		if child is CanvasLayer:
+			for c in child.get_children():
+				if c is Control:
+					(c as Control).theme = ui_theme
+
 
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
@@ -262,6 +274,10 @@ func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 
+	# Soft vertical scrims behind the top status line and bottom controls, so
+	# the HUD stays readable over the bright horizon and the glossy floor.
+	layer.add_child(_make_scrim(Control.PRESET_TOP_WIDE, 200, false))
+
 	# Top: whose-turn / status.
 	var top := MarginContainer.new()
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
@@ -271,67 +287,139 @@ func _build_hud() -> void:
 
 	_status_label = Label.new()
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status_label.add_theme_font_size_override("font_size", 44)
+	# Styled directly (not via theme variation): royal serif with a soft drop
+	# shadow so the line stays readable over the bright horizon.
+	var ls := LabelSettings.new()
+	ls.font = UiTheme.serif()
+	ls.font_size = 46
+	ls.font_color = Color(0.97, 0.94, 0.86)
+	ls.shadow_color = Color(0, 0, 0, 0.65)
+	ls.shadow_size = 6
+	ls.shadow_offset = Vector2(0, 3)
+	_status_label.label_settings = ls
 	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(_status_label)
 
-	# Bottom: controls (thumb-friendly), two rows.
-	var bottom := MarginContainer.new()
-	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	# Grow UPWARD from the bottom anchor, otherwise the rows expand off-screen.
-	bottom.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	bottom.add_theme_constant_override("margin_bottom", 44)
-	bottom.add_theme_constant_override("margin_left", 20)
-	bottom.add_theme_constant_override("margin_right", 20)
-	layer.add_child(bottom)
+	# During play the battlefield stays clear: just the status line and one
+	# small Menu button. Every action lives in the pause-style sheet it opens
+	# (opponent/difficulty/speed already live in Settings).
+	var corner := MarginContainer.new()
+	corner.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	corner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	corner.add_theme_constant_override("margin_top", 36)
+	corner.add_theme_constant_override("margin_right", 28)
+	layer.add_child(corner)
+
+	var menu_btn := Button.new()
+	menu_btn.text = "Menu"
+	menu_btn.custom_minimum_size = Vector2(170, 84)
+	menu_btn.pressed.connect(_open_menu)
+	corner.add_child(menu_btn)
+
+	_build_menu_sheet(layer)
+
+
+## The pause sheet: dim scrim (tap outside to resume) + a glass card with the
+## actions that used to crowd the HUD. Existing refresh logic keeps working
+## because _undo_btn/_hint_btn/_coach_btn now point at these buttons.
+func _build_menu_sheet(layer: CanvasLayer) -> void:
+	_menu_sheet = Control.new()
+	_menu_sheet.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_menu_sheet.visible = false
+	layer.add_child(_menu_sheet)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.01, 0.008, 0.03, 0.62)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed:
+			_close_menu())
+	_menu_sheet.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_menu_sheet.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(620, 0)
+	center.add_child(card)
 
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 12)
-	bottom.add_child(col)
+	col.add_theme_constant_override("separation", 16)
+	card.add_child(col)
 
-	# Row 1: actions + coaching.
-	var row1 := HBoxContainer.new()
-	row1.add_theme_constant_override("separation", 12)
-	row1.alignment = BoxContainer.ALIGNMENT_CENTER
-	col.add_child(row1)
+	var title := Label.new()
+	title.text = "Menu"
+	title.theme_type_variation = "TitleLabel"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(title)
 
-	var new_btn := _make_hud_button("New")
-	new_btn.pressed.connect(_new_game)
-	row1.add_child(new_btn)
+	var new_btn := _make_hud_button("New Game")
+	new_btn.theme_type_variation = "PrimaryButton"
+	new_btn.pressed.connect(func() -> void:
+		_close_menu()
+		_new_game())
+	col.add_child(new_btn)
 
 	_undo_btn = _make_hud_button("Undo")
-	_undo_btn.pressed.connect(_on_undo_pressed)
-	row1.add_child(_undo_btn)
+	_undo_btn.pressed.connect(func() -> void:
+		_close_menu()
+		_on_undo_pressed())
+	col.add_child(_undo_btn)
 
 	_hint_btn = _make_hud_button("Hint")
-	_hint_btn.pressed.connect(_on_hint_pressed)
-	row1.add_child(_hint_btn)
+	_hint_btn.pressed.connect(func() -> void:
+		_close_menu()
+		_on_hint_pressed())
+	col.add_child(_hint_btn)
 
-	_coach_btn = _make_hud_button("Coach")
-	_coach_btn.pressed.connect(_on_coach_pressed)
-	row1.add_child(_coach_btn)
+	_coach_btn = _make_hud_button("Coach: Off")
+	_coach_btn.pressed.connect(func() -> void:
+		_on_coach_pressed()
+		_refresh_option_buttons())
+	col.add_child(_coach_btn)
 
 	_settings_btn = _make_hud_button("Settings")
-	_settings_btn.pressed.connect(_on_settings_pressed)
-	row1.add_child(_settings_btn)
+	_settings_btn.pressed.connect(func() -> void:
+		_close_menu()
+		_on_settings_pressed())
+	col.add_child(_settings_btn)
 
-	# Row 2: opponent settings.
-	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 12)
-	row2.alignment = BoxContainer.ALIGNMENT_CENTER
-	col.add_child(row2)
+	var resume := _make_hud_button("Resume")
+	resume.pressed.connect(_close_menu)
+	col.add_child(resume)
 
-	_mode_btn = _make_hud_button("vs AI")
-	_mode_btn.pressed.connect(_on_mode_pressed)
-	row2.add_child(_mode_btn)
 
-	_diff_btn = _make_hud_button("Lvl")
-	_diff_btn.pressed.connect(_on_difficulty_pressed)
-	row2.add_child(_diff_btn)
+func _open_menu() -> void:
+	Audio.play_ui()
+	Haptics.pulse("ui")
+	_refresh_option_buttons()
+	_menu_sheet.visible = true
 
-	_speed_btn = _make_hud_button("Speed: Full")
-	_speed_btn.pressed.connect(_on_speed_pressed)
-	row2.add_child(_speed_btn)
+
+func _close_menu() -> void:
+	_menu_sheet.visible = false
+
+
+## A vertical gradient strip (night -> transparent) parked behind HUD text.
+func _make_scrim(preset: int, height: int, from_bottom: bool) -> TextureRect:
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 1.0])
+	var night := Color(0.02, 0.015, 0.05, 0.55)
+	var clear := Color(0.02, 0.015, 0.05, 0.0)
+	grad.colors = PackedColorArray([clear, night] if from_bottom else [night, clear])
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill_from = Vector2(0, 0)
+	tex.fill_to = Vector2(0, 1)
+	var rect := TextureRect.new()
+	rect.texture = tex
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.set_anchors_and_offsets_preset(preset)
+	rect.custom_minimum_size = Vector2(0, height)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return rect
 
 
 func _make_hud_button(text: String) -> Button:
@@ -844,36 +932,6 @@ func _on_undo_pressed() -> void:
 		_busy = false
 
 
-func _on_mode_pressed() -> void:
-	if _busy:
-		return
-	Audio.play_ui()
-	Haptics.pulse("ui")
-	Game.vs_ai = not Game.vs_ai
-	Game.save_now()
-	_refresh_option_buttons()
-	if not _game_over:
-		_busy = true
-		await _maybe_ai_turn()
-		_busy = false
-
-
-func _on_difficulty_pressed() -> void:
-	Audio.play_ui()
-	Haptics.pulse("ui")
-	Game.difficulty = (Game.difficulty + 1) % 4
-	Game.save_now()
-	_refresh_option_buttons()
-
-
-func _on_speed_pressed() -> void:
-	Audio.play_ui()
-	Haptics.pulse("ui")
-	Game.battle_speed = (Game.battle_speed + 1) % 3
-	Game.save_now()
-	_apply_battle_speed()
-
-
 func _on_settings_pressed() -> void:
 	Audio.play_ui()
 	Haptics.pulse("ui")
@@ -920,8 +978,6 @@ func _apply_battle_speed() -> void:
 		_: # Full
 			_battle.speed_scale = 1.0
 			_battle.instant = false
-	if _speed_btn:
-		_speed_btn.text = ["Speed: Full", "Speed: Fast", "Speed: Inst"][clampi(Game.battle_speed, 0, 2)]
 
 
 # ----------------------------------------------------------------------------
@@ -1058,11 +1114,6 @@ func _coach_hint_worker(fen: String, holder: Array) -> void:
 
 
 func _refresh_option_buttons() -> void:
-	if _mode_btn:
-		_mode_btn.text = "vs AI" if Game.vs_ai else "2P"
-	if _diff_btn:
-		_diff_btn.text = "Lvl %d" % (Game.difficulty + 1)
-		_diff_btn.disabled = not Game.vs_ai
 	if _undo_btn:
 		_undo_btn.disabled = not Game.can_undo()
 	if _coach_btn:

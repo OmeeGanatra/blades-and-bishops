@@ -33,3 +33,6 @@ Thumbs.db
 
 # Local, machine-specific Claude Code settings (keep shared .claude/settings.json if added)
 .claude/settings.local.json
+
+# Web export build output (rebuilt by godot --export-release Web)
+web/public/
