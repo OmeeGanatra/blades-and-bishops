@@ -8,7 +8,20 @@ extends Node
 ## Respects the Settings autoload: SFX/music calls are no-ops when disabled, and
 ## volume tracks sfx_volume/music_volume live via Settings.changed.
 
-const SFX_NAMES := ["ui", "select", "move", "capture", "check", "checkmate"]
+const SFX_NAMES := ["ui", "select", "move", "capture", "check", "checkmate",
+	"land", "whoosh", "impact_metal", "impact_stone", "impact_trample",
+	"impact_magic", "impact_arcane"]
+
+# Per-attacker impact foley; anything unmapped (or missing on disk) falls back
+# to the generic "capture" clang, so the battle is never silent.
+const IMPACT_BY_ATTACKER := {
+	ChessTypes.Piece.PAWN: "impact_metal",
+	ChessTypes.Piece.KNIGHT: "impact_trample",
+	ChessTypes.Piece.BISHOP: "impact_magic",
+	ChessTypes.Piece.ROOK: "impact_stone",
+	ChessTypes.Piece.QUEEN: "impact_arcane",
+	ChessTypes.Piece.KING: "impact_metal",
+}
 const SFX_POOL_SIZE := 4
 
 var _sfx_streams: Dictionary = {}       # name -> AudioStream (or null if missing)
@@ -75,6 +88,16 @@ func play_move() -> void: play_sfx("move")
 func play_capture() -> void: play_sfx("capture")
 func play_check() -> void: play_sfx("check")
 func play_checkmate() -> void: play_sfx("checkmate")
+func play_land() -> void: play_sfx("land")
+func play_whoosh() -> void: play_sfx("whoosh")
+
+
+## The attacker-appropriate impact voice for the battle's hit frame.
+func play_impact(attacker_type: int) -> void:
+	var name: String = IMPACT_BY_ATTACKER.get(attacker_type, "capture")
+	if _sfx_streams.get(name, null) == null:
+		name = "capture"
+	play_sfx(name)
 
 
 func play_sfx(name: String) -> void:

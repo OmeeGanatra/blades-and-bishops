@@ -141,6 +141,11 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 	if defender != null:
 		if defender.has_method("face_toward"):
 			defender.face_toward(attacker.global_position, 0.14)
+		# The victim raises its guard while the blow winds up (real models only;
+		# the pose holds until the death clip takes over on the hit frame).
+		var brace_anim: AnimationPlayer = _clip_player(defender, "brace")
+		if brace_anim != null:
+			brace_anim.play("brace", -1.0, maxf(speed_scale, 0.01))
 		battle_focus.emit((attacker.global_position + defender.global_position) * 0.5)
 	await _wait(_dur(_override(descriptor, "windup", WINDUP_TIME)))
 
@@ -551,10 +556,10 @@ func _knock_root(defender: Node3D, from_pos: Vector3) -> void:
 	away.y = 0.0
 	away = away.normalized() if away.length() > 0.001 else Vector3.FORWARD
 	var t: Tween = create_tween()
-	t.tween_property(defender, "global_position", home + away * 0.18, 0.08) \
+	t.tween_property(defender, "global_position", home + away * 0.2 + Vector3(0, 0.06, 0), 0.08) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
-	t.tween_property(defender, "global_position", home, 0.20) \
-		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	t.tween_property(defender, "global_position", home, 0.24) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE)
 
 
 # ---------------------------------------------------------------------------

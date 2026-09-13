@@ -24,8 +24,16 @@ const ATTACK_CLIPS := {
 const DEATH_CLIPS := ["die", "die_burn", "die_squash", "die_dissolve"]
 
 var _rest: Dictionary = {}   # joint key -> rest position, so pos keys read as offsets
-var _body: StandardMaterial3D
-var _accent: StandardMaterial3D
+# Layered material wardrobe, rebuilt per side. glTF exports metallic/roughness/
+# emission from StandardMaterial3D, so armor gleams and embers glow in-game.
+var _body: StandardMaterial3D     # kept as alias of _armor for legacy _m calls
+var _accent: StandardMaterial3D   # kept as alias of _trim for legacy _m calls
+var _armor: StandardMaterial3D
+var _cloth: StandardMaterial3D
+var _leather: StandardMaterial3D
+var _trim: StandardMaterial3D
+var _steel: StandardMaterial3D
+var _ember: StandardMaterial3D
 
 
 func _initialize() -> void:
@@ -40,9 +48,7 @@ func _initialize() -> void:
 
 
 func _export_one(tname: String, is_white: bool) -> bool:
-	# Reuse the game's own palette so the rigs match the established look.
-	_body = PieceMeshFactory._body_material(is_white)
-	_accent = PieceMeshFactory._accent_material(is_white)
+	_build_wardrobe(is_white)
 
 	var root := Node3D.new()
 	root.name = "%s_%s" % ["white" if is_white else "black", tname]
@@ -81,6 +87,7 @@ func _export_one(tname: String, is_white: bool) -> bool:
 	lib.add_animation("idle", _clip_idle(p))
 	lib.add_animation("select", _clip_select(p))
 	lib.add_animation("move", _clip_move(p))
+	lib.add_animation("brace", _clip_brace(p))
 	lib.add_animation(ATTACK_CLIPS[tname], _clip_attack(tname, p))
 	if tname == "rook":
 		# The 1988 marquee gag: the golem grabs its victim and EATS it.
@@ -111,6 +118,37 @@ func _export_one(tname: String, is_white: bool) -> bool:
 # Scene helpers
 # ---------------------------------------------------------------------------
 
+## The per-side material wardrobe. Ivory army: warm polished silver-bone armor
+## over cream cloth. Obsidian army: gunmetal plate over charcoal. Gold trim and
+## bright weapon steel are shared — royalty is royalty on both sides.
+func _build_wardrobe(is_white: bool) -> void:
+	if is_white:
+		_armor = _mat(Color(0.87, 0.86, 0.81), 0.72, 0.38)
+		_cloth = _mat(Color(0.90, 0.87, 0.79), 0.0, 0.88)
+		_leather = _mat(Color(0.56, 0.49, 0.40), 0.05, 0.75)
+	else:
+		_armor = _mat(Color(0.14, 0.14, 0.18), 0.85, 0.42)
+		_cloth = _mat(Color(0.11, 0.11, 0.14), 0.0, 0.9)
+		_leather = _mat(Color(0.23, 0.20, 0.18), 0.05, 0.78)
+	_trim = _mat(Color(0.82, 0.60, 0.22), 1.0, 0.30)
+	_steel = _mat(Color(0.72, 0.75, 0.80), 1.0, 0.22)
+	_ember = _mat(Color(1.0, 0.45, 0.15), 0.0, 0.6)
+	_ember.emission_enabled = true
+	_ember.emission = Color(1.0, 0.35, 0.10)
+	_ember.emission_energy_multiplier = 2.0
+	_body = _armor
+	_accent = _trim
+
+
+static func _mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = albedo
+	m.metallic = metallic
+	m.roughness = roughness
+	m.metallic_specular = 0.6
+	return m
+
+
 func _j(parent: Node, nm: String, pos: Vector3) -> Node3D:
 	var n := Node3D.new()
 	n.name = nm
@@ -122,9 +160,14 @@ func _j(parent: Node, nm: String, pos: Vector3) -> Node3D:
 ## Attach a mesh. glTF reads surface materials, not material_override.
 func _m(parent: Node3D, mesh: Mesh, pos: Vector3, rot: Vector3 = Vector3.ZERO,
 		accent: bool = false) -> MeshInstance3D:
+	return _mm(parent, mesh, pos, rot, _accent if accent else _body)
+
+
+## Attach a mesh with an explicit wardrobe material.
+func _mm(parent: Node3D, mesh: Mesh, pos: Vector3, rot: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mesh.surface_set_material(0, _accent if accent else _body)
+	mesh.surface_set_material(0, mat)
 	mi.position = pos
 	mi.rotation = rot
 	parent.add_child(mi)
@@ -160,6 +203,16 @@ static func _cone(r: float, h: float) -> CylinderMesh:
 	return _cyl(0.0, r, h)
 
 
+## Y-aligned capsule — the organic limb primitive (low-poly for mobile).
+static func _cap(r: float, h: float) -> CapsuleMesh:
+	var m := CapsuleMesh.new()
+	m.radius = r
+	m.height = maxf(h, r * 2.0)
+	m.radial_segments = 10
+	m.rings = 3
+	return m
+
+
 static func _torus(outer_r: float, tube_r: float) -> TorusMesh:
 	var m := TorusMesh.new()
 	m.outer_radius = outer_r
@@ -176,31 +229,38 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 	var hips := _j(rig, "Hips", Vector3(0, hip_y, 0))
 	var legs: Array = []
 	if robed:
-		# A gown hides the legs; it still sways and buckles as one piece.
-		_m(hips, _cyl(0.17, 0.30, leg_len), Vector3(0, -leg_len * 0.5, 0))
+		# A flowing gown with a gold hem; it still sways and buckles as one piece.
+		_mm(hips, _cyl(0.16, 0.33, leg_len), Vector3(0, -leg_len * 0.5, 0), Vector3.ZERO, _cloth)
+		_mm(hips, _torus(0.335, 0.028), Vector3(0, -leg_len + 0.02, 0),
+			Vector3(deg_to_rad(90), 0, 0), _trim)
 	else:
 		for side in [-1.0, 1.0]:
 			var leg := _j(hips, "Leg%s" % ("L" if side < 0 else "R"),
 				Vector3(0.085 * side, 0, 0))
-			_m(leg, _box(0.11, leg_len, 0.13), Vector3(0, -leg_len * 0.5, 0))
-			_m(leg, _box(0.12, 0.06, 0.19), Vector3(0, -leg_len + 0.03, 0.03), Vector3.ZERO, true)
+			_mm(leg, _cap(0.056, leg_len), Vector3(0, -leg_len * 0.5, 0), Vector3.ZERO, _armor)
+			_mm(leg, _box(0.12, 0.055, 0.20), Vector3(0, -leg_len + 0.028, 0.035),
+				Vector3.ZERO, _leather)
 			legs.append(leg)
 
 	var torso := _j(hips, "Torso", Vector3(0, 0.02, 0))
-	_m(torso, _box(0.30, 0.30, 0.20), Vector3(0, 0.15, 0))
-	_m(torso, _box(0.32, 0.07, 0.22), Vector3(0, 0.02, 0), Vector3.ZERO, true)
+	# Layered: cloth core, armored breastplate, leather belt, gold buckle.
+	_mm(torso, _cap(0.15, 0.36), Vector3(0, 0.15, 0), Vector3.ZERO, _cloth)
+	_mm(torso, _box(0.30, 0.23, 0.21), Vector3(0, 0.17, 0.005), Vector3.ZERO, _armor)
+	_mm(torso, _box(0.31, 0.055, 0.22), Vector3(0, 0.02, 0), Vector3.ZERO, _leather)
+	_mm(torso, _box(0.07, 0.055, 0.23), Vector3(0, 0.02, 0), Vector3.ZERO, _trim)
 
 	var head := _j(torso, "Head", Vector3(0, shoulder_y + 0.10, 0))
-	_m(head, _cyl(0.06, 0.08, 0.06), Vector3(0, -0.05, 0))
-	_m(head, _sph(0.115), Vector3(0, 0.08, 0))
+	_mm(head, _cyl(0.055, 0.07, 0.06), Vector3(0, -0.05, 0), Vector3.ZERO, _cloth)
+	_mm(head, _sph(0.115), Vector3(0, 0.08, 0), Vector3.ZERO, _cloth)
 
 	var arms: Dictionary = {}
 	for side in [-1.0, 1.0]:
 		var nm: String = "L" if side < 0 else "R"
 		var arm := _j(torso, "Arm%s" % nm, Vector3(0.175 * side, shoulder_y, 0))
-		_m(arm, _box(0.085, arm_len, 0.095), Vector3(0, -arm_len * 0.5, 0))
+		_mm(arm, _sph(0.082), Vector3(0, 0.015, 0), Vector3.ZERO, _armor)  # pauldron
+		_mm(arm, _cap(0.047, arm_len), Vector3(0, -arm_len * 0.5, 0), Vector3.ZERO, _armor)
 		var hand := _j(arm, "Hand%s" % nm, Vector3(0, -arm_len, 0))
-		_m(hand, _sph(0.055), Vector3.ZERO, Vector3.ZERO, true)
+		_mm(hand, _sph(0.055), Vector3.ZERO, Vector3.ZERO, _leather)
 		arms["Arm%s" % nm] = arm
 		arms["Hand%s" % nm] = hand
 
@@ -215,56 +275,80 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 
 func _build_pawn(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.34, 0.34, 0.26, 0.24, false)
-	_m(j["Head"], _sph(0.132), Vector3(0, 0.10, 0), Vector3.ZERO, true)          # helmet
-	_m(j["Head"], _box(0.035, 0.10, 0.17), Vector3(0, 0.20, 0), Vector3.ZERO, true)  # crest
-	_m(j["HandL"], _box(0.04, 0.26, 0.21), Vector3(-0.02, -0.02, 0.02), Vector3.ZERO, true)
-	_m(j["HandR"], _cyl(0.018, 0.018, 0.80), Vector3(0, 0.18, 0), Vector3.ZERO, true)
-	_m(j["HandR"], _cone(0.045, 0.16), Vector3(0, 0.64, 0), Vector3.ZERO, true)
+	# Footman: round steel helm with brim and nasal, spear with a leaf blade,
+	# a strapped round-ish shield with a gold boss.
+	_mm(j["Head"], _sph(0.132), Vector3(0, 0.10, 0), Vector3.ZERO, _armor)
+	_mm(j["Head"], _torus(0.14, 0.024), Vector3(0, 0.055, 0), Vector3(deg_to_rad(90), 0, 0), _armor)
+	_mm(j["Head"], _box(0.028, 0.09, 0.02), Vector3(0, 0.05, 0.115), Vector3.ZERO, _armor)
+	_mm(j["Head"], _box(0.03, 0.09, 0.15), Vector3(0, 0.215, 0), Vector3.ZERO, _trim)  # crest
+	_mm(j["HandL"], _box(0.035, 0.30, 0.24), Vector3(-0.02, -0.02, 0.02), Vector3.ZERO, _armor)
+	_mm(j["HandL"], _sph(0.045), Vector3(-0.04, -0.02, 0.02), Vector3.ZERO, _trim)     # boss
+	_mm(j["HandR"], _cyl(0.017, 0.017, 0.82), Vector3(0, 0.18, 0), Vector3.ZERO, _leather)
+	_mm(j["HandR"], _cyl(0.022, 0.022, 0.10), Vector3(0, 0.0, 0), Vector3.ZERO, _trim) # grip
+	_mm(j["HandR"], _cone(0.05, 0.18), Vector3(0, 0.66, 0), Vector3.ZERO, _steel)      # blade
+	_mm(j["HandR"], _cyl(0.028, 0.028, 0.03), Vector3(0, 0.565, 0), Vector3.ZERO, _trim)
 	return j
 
 
 func _build_knight(rig: Node3D) -> Dictionary:
 	var horse := _j(rig, "Horse", Vector3(0, 0.42, 0))
-	_m(horse, _box(0.30, 0.26, 0.52), Vector3(0, 0.06, 0))
-	_m(horse, _box(0.26, 0.10, 0.30), Vector3(0, 0.20, -0.02), Vector3.ZERO, true)
+	# Barrel body: a lying capsule under an armored barding plate + saddle.
+	_mm(horse, _cap(0.155, 0.58), Vector3(0, 0.05, 0), Vector3(deg_to_rad(90), 0, 0), _cloth)
+	_mm(horse, _box(0.27, 0.09, 0.34), Vector3(0, 0.185, -0.02), Vector3.ZERO, _armor)
+	_mm(horse, _box(0.29, 0.035, 0.20), Vector3(0, 0.13, -0.03), Vector3.ZERO, _leather) # saddle
+	_mm(horse, _box(0.30, 0.02, 0.30), Vector3(0, 0.115, -0.02), Vector3.ZERO, _trim)    # blanket
+	# Tail: a small angled capsule off the rump.
+	_mm(horse, _cap(0.035, 0.26), Vector3(0, 0.02, -0.34), Vector3(deg_to_rad(-35), 0, 0), _cloth)
 	var legs: Array = []
 	for spec in [[-0.10, 0.17, "FL"], [0.10, 0.17, "FR"], [-0.10, -0.17, "BL"], [0.10, -0.17, "BR"]]:
 		var leg := _j(horse, "Leg%s" % spec[2], Vector3(spec[0], -0.06, spec[1]))
-		_m(leg, _box(0.085, 0.36, 0.095), Vector3(0, -0.18, 0))
-		_m(leg, _box(0.095, 0.05, 0.14), Vector3(0, -0.355, 0.02), Vector3.ZERO, true)
+		_mm(leg, _cap(0.047, 0.36), Vector3(0, -0.18, 0), Vector3.ZERO, _cloth)
+		_mm(leg, _cyl(0.05, 0.055, 0.06), Vector3(0, -0.345, 0.01), Vector3.ZERO, _armor) # hoof
 		legs.append(leg)
 	var neck := _j(horse, "Neck", Vector3(0, 0.16, 0.20))
-	_m(neck, _box(0.17, 0.36, 0.18), Vector3(0, 0.14, 0.04), Vector3(deg_to_rad(18), 0, 0))
-	_m(neck, _box(0.05, 0.34, 0.09), Vector3(0, 0.16, -0.06), Vector3(deg_to_rad(18), 0, 0), true)
+	_mm(neck, _cap(0.085, 0.42), Vector3(0, 0.14, 0.04), Vector3(deg_to_rad(18), 0, 0), _cloth)
+	_mm(neck, _box(0.04, 0.36, 0.08), Vector3(0, 0.16, -0.075), Vector3(deg_to_rad(18), 0, 0), _trim) # mane
 	var hhead := _j(neck, "Head", Vector3(0, 0.32, 0.14))
-	_m(hhead, _box(0.15, 0.15, 0.30), Vector3(0, 0, 0.08), Vector3(deg_to_rad(16), 0, 0))
-	_m(hhead, _cone(0.035, 0.09), Vector3(-0.05, 0.10, -0.02))
-	_m(hhead, _cone(0.035, 0.09), Vector3(0.05, 0.10, -0.02))
+	_mm(hhead, _box(0.13, 0.14, 0.30), Vector3(0, 0, 0.08), Vector3(deg_to_rad(16), 0, 0), _cloth)
+	_mm(hhead, _box(0.135, 0.06, 0.14), Vector3(0, 0.055, 0.10), Vector3(deg_to_rad(16), 0, 0), _armor) # chanfron
+	_mm(hhead, _cone(0.032, 0.09), Vector3(-0.05, 0.10, -0.02), Vector3.ZERO, _cloth)
+	_mm(hhead, _cone(0.032, 0.09), Vector3(0.05, 0.10, -0.02), Vector3.ZERO, _cloth)
 	var rider := _j(horse, "Torso", Vector3(0, 0.26, -0.04))
-	_m(rider, _box(0.24, 0.26, 0.18), Vector3(0, 0.13, 0))
-	_m(rider, _box(0.26, 0.06, 0.20), Vector3(0, 0.02, 0), Vector3.ZERO, true)
+	_mm(rider, _cap(0.115, 0.28), Vector3(0, 0.12, 0), Vector3.ZERO, _cloth)
+	_mm(rider, _box(0.23, 0.20, 0.17), Vector3(0, 0.14, 0), Vector3.ZERO, _armor)
+	_mm(rider, _box(0.25, 0.05, 0.19), Vector3(0, 0.02, 0), Vector3.ZERO, _leather)
 	var rhead := _j(rider, "RiderHead", Vector3(0, 0.34, 0))
-	_m(rhead, _sph(0.10), Vector3.ZERO)
-	_m(rhead, _sph(0.115), Vector3(0, 0.035, 0), Vector3.ZERO, true)
+	_mm(rhead, _sph(0.10), Vector3.ZERO, Vector3.ZERO, _cloth)
+	_mm(rhead, _sph(0.115), Vector3(0, 0.035, 0), Vector3.ZERO, _armor)      # great helm
+	_mm(rhead, _box(0.09, 0.018, 0.02), Vector3(0, 0.01, 0.105), Vector3.ZERO, _armor) # visor slit
+	_mm(rhead, _cone(0.03, 0.14), Vector3(0, 0.16, -0.02), Vector3.ZERO, _trim)        # plume
 	var arm := _j(rider, "ArmR", Vector3(0.15, 0.22, 0))
-	_m(arm, _box(0.08, 0.20, 0.09), Vector3(0, -0.10, 0))
+	_mm(arm, _sph(0.07), Vector3(0, 0.01, 0), Vector3.ZERO, _armor)
+	_mm(arm, _cap(0.042, 0.20), Vector3(0, -0.10, 0), Vector3.ZERO, _armor)
 	var hand := _j(arm, "HandR", Vector3(0, -0.20, 0))
-	# Lance, couched and already pointing forward (+Z).
-	_m(hand, _cyl(0.022, 0.030, 0.86), Vector3(0, 0, 0.30), Vector3(deg_to_rad(90), 0, 0), true)
-	_m(hand, _cone(0.055, 0.16), Vector3(0, 0, 0.76), Vector3(deg_to_rad(90), 0, 0), true)
+	# Lance, couched and already pointing forward (+Z), steel tip + pennant.
+	_mm(hand, _cyl(0.020, 0.028, 0.86), Vector3(0, 0, 0.30), Vector3(deg_to_rad(90), 0, 0), _leather)
+	_mm(hand, _cone(0.05, 0.16), Vector3(0, 0, 0.76), Vector3(deg_to_rad(90), 0, 0), _steel)
+	_mm(hand, _box(0.015, 0.07, 0.14), Vector3(0, 0.05, 0.60), Vector3.ZERO, _trim)     # pennant
+	_mm(hand, _cyl(0.05, 0.05, 0.035), Vector3(0, 0, 0.12), Vector3(deg_to_rad(90), 0, 0), _trim) # guard
 	return {"Body": horse, "Chest": rider, "Head": hhead, "RiderHead": rhead,
 		"Legs": legs, "ArmR": arm, "HandR": hand, "Neck": neck}
 
 
 func _build_bishop(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.46, 0.46, 0.26, 0.24, true)
-	_m(j["Head"], _cone(0.115, 0.30), Vector3(0, 0.21, 0), Vector3.ZERO, true)   # mitre
-	_m(j["HandR"], _cyl(0.020, 0.022, 0.92), Vector3(0, 0.22, 0), Vector3.ZERO, true)
-	_m(j["HandR"], _torus(0.075, 0.028), Vector3(0, 0.70, 0), Vector3(deg_to_rad(90), 0, 0), true)
+	# High cleric: banded mitre, stole down the chest, crozier with an ember orb.
+	_mm(j["Head"], _cone(0.115, 0.30), Vector3(0, 0.21, 0), Vector3.ZERO, _cloth)
+	_mm(j["Head"], _cyl(0.118, 0.118, 0.035), Vector3(0, 0.085, 0), Vector3.ZERO, _trim)
+	_mm(j["Chest"], _box(0.055, 0.26, 0.02), Vector3(-0.07, 0.14, 0.105), Vector3.ZERO, _trim)
+	_mm(j["Chest"], _box(0.055, 0.26, 0.02), Vector3(0.07, 0.14, 0.105), Vector3.ZERO, _trim)
+	_mm(j["HandR"], _cyl(0.018, 0.021, 0.92), Vector3(0, 0.22, 0), Vector3.ZERO, _leather)
+	_mm(j["HandR"], _torus(0.075, 0.026), Vector3(0, 0.70, 0), Vector3(deg_to_rad(90), 0, 0), _trim)
+	_mm(j["HandR"], _sph(0.045), Vector3(0, 0.70, 0), Vector3.ZERO, _ember)  # caged orb
 	# Bolt: parked at scale ~0 (glTF has no visibility track), flung by the cast.
 	var bolt := _j(j["Chest"], "Bolt", Vector3(0.24, 0.40, 0.18))
 	bolt.scale = Vector3(0.001, 0.001, 0.001)
-	_m(bolt, _sph(0.13), Vector3.ZERO, Vector3.ZERO, true)
+	_mm(bolt, _sph(0.13), Vector3.ZERO, Vector3.ZERO, _ember)
 	j["Bolt"] = bolt
 	return j
 
@@ -274,23 +358,31 @@ func _build_rook(rig: Node3D) -> Dictionary:
 	var legs: Array = []
 	for side in [-1.0, 1.0]:
 		var leg := _j(hips, "Leg%s" % ("L" if side < 0 else "R"), Vector3(0.13 * side, 0, 0))
-		_m(leg, _box(0.17, 0.30, 0.19), Vector3(0, -0.15, 0))
-		_m(leg, _box(0.19, 0.07, 0.26), Vector3(0, -0.295, 0.03), Vector3.ZERO, true)
+		_mm(leg, _box(0.17, 0.30, 0.19), Vector3(0, -0.15, 0), Vector3.ZERO, _armor)
+		_mm(leg, _box(0.19, 0.07, 0.26), Vector3(0, -0.295, 0.03), Vector3.ZERO, _leather)
 		legs.append(leg)
 	var torso := _j(hips, "Torso", Vector3(0, 0.02, 0))
-	_m(torso, _box(0.44, 0.42, 0.36), Vector3(0, 0.21, 0))
-	_m(torso, _box(0.47, 0.07, 0.39), Vector3(0, 0.06, 0), Vector3.ZERO, true)
+	# Masonry golem: main block with mortar seams and corner studs.
+	_mm(torso, _box(0.44, 0.42, 0.36), Vector3(0, 0.21, 0), Vector3.ZERO, _armor)
+	_mm(torso, _box(0.455, 0.025, 0.375), Vector3(0, 0.16, 0), Vector3.ZERO, _leather)
+	_mm(torso, _box(0.455, 0.025, 0.375), Vector3(0, 0.30, 0), Vector3.ZERO, _leather)
+	_mm(torso, _box(0.47, 0.07, 0.39), Vector3(0, 0.06, 0), Vector3.ZERO, _trim)
 	var head := _j(torso, "Head", Vector3(0, 0.47, 0))
-	_m(head, _box(0.40, 0.14, 0.34), Vector3.ZERO, Vector3.ZERO, true)
+	_mm(head, _box(0.40, 0.14, 0.34), Vector3.ZERO, Vector3.ZERO, _armor)
 	for xz in [[-0.14, -0.12], [0.14, -0.12], [-0.14, 0.12], [0.14, 0.12]]:
-		_m(head, _box(0.11, 0.13, 0.11), Vector3(xz[0], 0.13, xz[1]), Vector3.ZERO, true)
+		_mm(head, _box(0.11, 0.13, 0.11), Vector3(xz[0], 0.13, xz[1]), Vector3.ZERO, _armor)
+	# Ember eyes glaring out from under the battlements.
+	_mm(head, _box(0.06, 0.035, 0.02), Vector3(-0.09, -0.02, 0.175), Vector3.ZERO, _ember)
+	_mm(head, _box(0.06, 0.035, 0.02), Vector3(0.09, -0.02, 0.175), Vector3.ZERO, _ember)
 	var out := {"Body": hips, "Chest": torso, "Head": head, "Legs": legs}
 	for side in [-1.0, 1.0]:
 		var nm: String = "L" if side < 0 else "R"
 		var arm := _j(torso, "Arm%s" % nm, Vector3(0.27 * side, 0.34, 0))
-		_m(arm, _box(0.14, 0.34, 0.15), Vector3(0, -0.17, 0))
+		_mm(arm, _box(0.14, 0.34, 0.15), Vector3(0, -0.17, 0), Vector3.ZERO, _armor)
+		_mm(arm, _box(0.155, 0.06, 0.165), Vector3(0, -0.02, 0), Vector3.ZERO, _trim)  # shoulder ring
 		var hand := _j(arm, "Hand%s" % nm, Vector3(0, -0.36, 0))
-		_m(hand, _box(0.19, 0.17, 0.19), Vector3.ZERO, Vector3.ZERO, true)
+		_mm(hand, _box(0.19, 0.17, 0.19), Vector3.ZERO, Vector3.ZERO, _armor)
+		_mm(hand, _box(0.20, 0.05, 0.05), Vector3(0, 0.03, 0.08), Vector3.ZERO, _leather) # knuckles
 		out["Arm%s" % nm] = arm
 		out["Hand%s" % nm] = hand
 	return out
@@ -298,31 +390,47 @@ func _build_rook(rig: Node3D) -> Dictionary:
 
 func _build_queen(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.48, 0.48, 0.28, 0.26, true)
-	_m(j["Head"], _cyl(0.13, 0.105, 0.10), Vector3(0, 0.16, 0), Vector3.ZERO, true)
+	# Sorceress-queen: jeweled gold crown, necklace, scepter with an ember gem.
+	_mm(j["Head"], _cyl(0.13, 0.105, 0.10), Vector3(0, 0.16, 0), Vector3.ZERO, _trim)
 	for i in 5:
 		var a: float = TAU * float(i) / 5.0
-		_m(j["Head"], _cone(0.026, 0.10), Vector3(cos(a) * 0.10, 0.25, sin(a) * 0.10),
-			Vector3.ZERO, true)
+		_mm(j["Head"], _cone(0.026, 0.10), Vector3(cos(a) * 0.10, 0.25, sin(a) * 0.10),
+			Vector3.ZERO, _trim)
+		_mm(j["Head"], _sph(0.018), Vector3(cos(a) * 0.10, 0.31, sin(a) * 0.10),
+			Vector3.ZERO, _ember)
+	_mm(j["Chest"], _torus(0.10, 0.02), Vector3(0, 0.24, 0.06),
+		Vector3(deg_to_rad(70), 0, 0), _trim)                                # necklace
+	_mm(j["HandL"], _cyl(0.014, 0.014, 0.34), Vector3(0, 0.08, 0), Vector3.ZERO, _trim)
+	_mm(j["HandL"], _sph(0.05), Vector3(0, 0.28, 0), Vector3.ZERO, _ember)   # scepter gem
 	var vx := _j(j["Chest"], "Vortex", Vector3(0, 0.32, 0.30))
 	vx.scale = Vector3(0.001, 0.001, 0.001)
-	_m(vx, _torus(0.22, 0.035), Vector3.ZERO, Vector3(deg_to_rad(90), 0, 0), true)
-	_m(vx, _torus(0.145, 0.030), Vector3.ZERO, Vector3(deg_to_rad(66), 0, 0), true)
+	_mm(vx, _torus(0.22, 0.035), Vector3.ZERO, Vector3(deg_to_rad(90), 0, 0), _ember)
+	_mm(vx, _torus(0.145, 0.030), Vector3.ZERO, Vector3(deg_to_rad(66), 0, 0), _ember)
 	j["Vortex"] = vx
 	return j
 
 
 func _build_king(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.38, 0.38, 0.28, 0.26, false)
-	_m(j["Head"], _cyl(0.14, 0.115, 0.11), Vector3(0, 0.16, 0), Vector3.ZERO, true)
+	# The monarch: jeweled crown, longsword with crossguard/fuller/pommel,
+	# heater shield with a gold chevron, and the cape.
+	_mm(j["Head"], _cyl(0.14, 0.115, 0.11), Vector3(0, 0.16, 0), Vector3.ZERO, _trim)
 	for i in 4:
 		var a: float = TAU * float(i) / 4.0
-		_m(j["Head"], _cone(0.030, 0.11), Vector3(cos(a) * 0.105, 0.26, sin(a) * 0.105),
-			Vector3.ZERO, true)
-	_m(j["Chest"], _box(0.30, 0.44, 0.05), Vector3(0, 0.06, -0.135),
-		Vector3(deg_to_rad(-6), 0, 0), true)                                  # cape
-	_m(j["HandR"], _box(0.05, 0.66, 0.016), Vector3(0, 0.31, 0), Vector3.ZERO, true)
-	_m(j["HandR"], _box(0.20, 0.045, 0.05), Vector3(0, 0.02, 0), Vector3.ZERO, true)
-	_m(j["HandL"], _box(0.045, 0.30, 0.25), Vector3(-0.03, -0.02, 0.02), Vector3.ZERO, true)
+		_mm(j["Head"], _cone(0.030, 0.11), Vector3(cos(a) * 0.105, 0.26, sin(a) * 0.105),
+			Vector3.ZERO, _trim)
+		_mm(j["Head"], _sph(0.02), Vector3(cos(a) * 0.105, 0.325, sin(a) * 0.105),
+			Vector3.ZERO, _ember)
+	_mm(j["Chest"], _box(0.30, 0.44, 0.045), Vector3(0, 0.06, -0.135),
+		Vector3(deg_to_rad(-6), 0, 0), _cloth)                               # cape
+	_mm(j["Chest"], _box(0.30, 0.05, 0.05), Vector3(0, 0.27, -0.12),
+		Vector3(deg_to_rad(-6), 0, 0), _trim)                                # cape clasp
+	_mm(j["HandR"], _box(0.05, 0.66, 0.015), Vector3(0, 0.31, 0), Vector3.ZERO, _steel)
+	_mm(j["HandR"], _box(0.018, 0.52, 0.017), Vector3(0, 0.33, 0), Vector3.ZERO, _trim) # fuller
+	_mm(j["HandR"], _box(0.20, 0.04, 0.05), Vector3(0, 0.02, 0), Vector3.ZERO, _trim)   # crossguard
+	_mm(j["HandR"], _sph(0.035), Vector3(0, -0.055, 0), Vector3.ZERO, _trim)            # pommel
+	_mm(j["HandL"], _box(0.04, 0.32, 0.26), Vector3(-0.03, -0.02, 0.02), Vector3.ZERO, _armor)
+	_mm(j["HandL"], _box(0.045, 0.05, 0.27), Vector3(-0.03, 0.02, 0.02), Vector3.ZERO, _trim)
 	return j
 
 
@@ -447,6 +555,23 @@ func _clip_move(p: Dictionary) -> Animation:
 	# Two bobs per stride; a gown-wearer has no legs, so this carries the walk.
 	_pos(a, p, "Body", [[0.0, Vector3.ZERO], [0.155, Vector3(0, 0.032, 0)],
 		[0.31, Vector3.ZERO], [0.465, Vector3(0, 0.032, 0)], [0.62, Vector3.ZERO]])
+	return a
+
+
+## The victim's guard: a flinch into a crouched block, held (non-looping) until
+## the blow lands and the death clip takes over. Played by the animator at
+## WINDUP — seeing the defender react is half of what makes a hit feel real.
+func _clip_brace(p: Dictionary) -> Animation:
+	var a := Animation.new()
+	a.length = 0.35
+	_arms(a, p, [[0.0, Vector3.ZERO], [0.16, Vector3(-1.40, 0, -0.60)],
+		[0.35, Vector3(-1.32, 0, -0.55)]])
+	_rot(a, p, "Head", [[0.0, Vector3.ZERO], [0.16, Vector3(0.32, 0, 0)],
+		[0.35, Vector3(0.30, 0, 0)]])
+	_rot(a, p, "Chest", [[0.0, Vector3.ZERO], [0.16, Vector3(0.24, 0, 0)],
+		[0.35, Vector3(0.22, 0, 0)]])
+	_pos(a, p, "Body", [[0.0, Vector3.ZERO], [0.16, Vector3(0, -0.07, -0.05)],
+		[0.35, Vector3(0, -0.065, -0.05)]])
 	return a
 
 

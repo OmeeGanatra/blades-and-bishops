@@ -579,6 +579,7 @@ func _perform_move(move: ChessMove) -> void:
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
 		_fx.dust_puff(_board.board_to_world(move.to))
+		Audio.play_land()
 		_victory_flourish(mover)
 		await _restore_camera()
 	elif mover != null:
@@ -693,9 +694,11 @@ func _glide(piece: Piece3D, to_pos: Vector3) -> void:
 		if is_knight:
 			_fx.dust_puff(to_pos)
 			_fx.shake(0.12)
+			Audio.play_land()
 		elif heavy:
 			_fx.dust_puff(to_pos, 1.3)
 			_fx.shake(0.18)
+			Audio.play_land()
 	tween.tween_callback(land)
 	tween.tween_property(piece, "scale", base_scale * Vector3(1.07, 0.86, 1.07), 0.05) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
@@ -842,6 +845,7 @@ func _is_press_event(event: InputEvent) -> bool:
 
 
 func _on_battle_focus(midpoint: Vector3) -> void:
+	Audio.play_whoosh() # the swing being wound up — audio is not motion
 	if Settings.reduced_motion:
 		return # accessibility: no camera movement; _cam_dollied stays false
 	# Gentle, bounded dolly toward the duel so captures feel cinematic without
@@ -877,7 +881,7 @@ const IMPACT_COLORS := {
 
 func _on_battle_impact(impact_position: Vector3, attacker_type: int) -> void:
 	Haptics.pulse("impact")
-	Audio.play_capture()
+	Audio.play_impact(attacker_type)
 	# The hit frame: each attacker detonates its own signature (sparks, rings,
 	# dust, debris, flash, shake, hitstop tuned per piece) so no two matchups
 	# feel alike. This is the moment the whole battle sells.
