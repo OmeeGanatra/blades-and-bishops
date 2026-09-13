@@ -19,6 +19,11 @@ var _board: Board3D
 var _battle: BattleAnimator
 var _fx: BattleFX
 var _camera: Camera3D
+# Live-tunable rendering handles (see _apply_graphics).
+var _env: Environment
+var _we: WorldEnvironment
+var _cam_attrs: CameraAttributesPractical
+var _arena: Arena
 # Debris tint for the piece currently being captured (set just before each
 # battle so _on_battle_impact can color the burst like the dying piece).
 var _impact_debris_color: Color = Color(0.9, 0.87, 0.8)
@@ -111,14 +116,38 @@ func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
-	# A vivid midnight arena instead of the old brown haze: deep indigo above,
-	# a magenta-violet dusk at the horizon. The glossy dark tiles reflect it,
-	# so the color reaches the board without ever tinting the white pieces.
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.06, 0.05, 0.16)
-	sky_mat.sky_horizon_color = Color(0.46, 0.20, 0.52)
-	sky_mat.ground_horizon_color = Color(0.30, 0.14, 0.38)
-	sky_mat.ground_bottom_color = Color(0.04, 0.03, 0.09)
+	# A real night: indigo-to-magenta dusk gradient with a field of faintly
+	# twinkling stars, authored as a tiny sky shader (drives ambient light too).
+	var sky_shader := Shader.new()
+	sky_shader.code = """
+shader_type sky;
+uniform vec3 top_color = vec3(0.06, 0.05, 0.16);
+uniform vec3 horizon_color = vec3(0.46, 0.20, 0.52);
+uniform vec3 ground_color = vec3(0.04, 0.03, 0.09);
+float hash3(vec3 p) {
+	p = fract(p * 0.3183099 + 0.1);
+	p *= 17.0;
+	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+void sky() {
+	float h = EYEDIR.y;
+	vec3 col;
+	if (h >= 0.0) {
+		col = mix(horizon_color, top_color, pow(clamp(h, 0.0, 1.0), 0.45));
+	} else {
+		col = mix(horizon_color * 0.7, ground_color, pow(clamp(-h, 0.0, 1.0), 0.5));
+	}
+	vec3 cell = floor(EYEDIR * 240.0);
+	float star = hash3(cell);
+	if (star > 0.9991 && h > 0.03) {
+		float tw = 0.55 + 0.45 * sin(TIME * 2.2 + star * 900.0);
+		col += vec3(0.75, 0.80, 0.95) * tw * smoothstep(0.03, 0.22, h);
+	}
+	COLOR = col;
+}
+"""
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = sky_shader
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	env.sky = sky
@@ -131,8 +160,36 @@ func _build_environment() -> void:
 	env.glow_intensity = 0.65
 	env.glow_bloom = 0.05
 	env.glow_hdr_threshold = 1.1
+	# Fog/SSAO/SSR/volumetric/DOF are governed by the Graphics settings — see
+	# _apply_graphics(), called from _on_settings_changed() at boot and live.
+	env.fog_light_color = Color(0.28, 0.15, 0.38)
+	env.fog_density = 0.014
+	env.fog_sky_affect = 0.1
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 2.2
+	env.ssr_max_steps = 48
+	env.ssr_fade_in = 0.15
+	env.ssr_fade_out = 1.5
+	env.volumetric_fog_density = 0.022
+	env.volumetric_fog_albedo = Color(0.55, 0.42, 0.65)
+	env.volumetric_fog_emission = Color(0.05, 0.03, 0.08)
+	env.volumetric_fog_length = 42.0
+	# A touch of filmic contrast + saturation.
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.04
+	env.adjustment_saturation = 1.06
+	_cam_attrs = CameraAttributesPractical.new()
+	_cam_attrs.dof_blur_far_distance = 15.0
+	_cam_attrs.dof_blur_far_transition = 10.0
+	_cam_attrs.dof_blur_amount = 0.05
+	we.camera_attributes = _cam_attrs
 	we.environment = env
 	add_child(we)
+	_env = env
+	_we = we
+
+	_arena = Arena.new()
+	add_child(_arena)
 
 	# Neutral white key so the black/white armies stay truly black and white.
 	var sun := DirectionalLight3D.new()
@@ -140,6 +197,7 @@ func _build_environment() -> void:
 	sun.light_energy = 1.25
 	sun.light_color = Color(1.0, 0.99, 0.96)
 	sun.shadow_enabled = true
+	sun.light_angular_distance = 1.2 # soft penumbra shadows on Forward+
 	add_child(sun)
 
 	# Cool cyan fill lifts the dark army's far faces off the dark tiles.
@@ -575,6 +633,20 @@ func _perform_move(move: ChessMove) -> void:
 		battled = true
 		var victim_white := captured.piece_color == ChessTypes.PieceColor.WHITE
 		_impact_debris_color = Color(0.90, 0.87, 0.80) if victim_white else Color(0.16, 0.16, 0.20)
+		# Special powers, act I: the doom-mark (or charge lane) appears as the
+		# attacker sets out, and burns under the victim through the whole duel.
+		var mark_pos := _board.board_to_world(move.captured_square)
+		match mover.piece_type if Settings.powers_enabled else -1:
+			ChessTypes.Piece.BISHOP:
+				_fx.power_mark(mark_pos, Color(0.55, 0.80, 1.0))
+			ChessTypes.Piece.QUEEN:
+				_fx.power_mark(mark_pos, Color(0.80, 0.45, 1.0))
+			ChessTypes.Piece.KING:
+				_fx.power_mark(mark_pos, Color(1.0, 0.85, 0.40))
+			ChessTypes.Piece.ROOK:
+				_fx.power_mark(mark_pos, Color(1.0, 0.60, 0.25))
+			ChessTypes.Piece.KNIGHT:
+				_fx.charge_wake(mover.position, mark_pos)
 		await _battle.play_capture(mover, captured, mover.piece_type, captured.piece_type)
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
@@ -815,6 +887,26 @@ func _on_settings_changed() -> void:
 	_board.set_show_coordinates(Settings.show_coordinates)
 	_board.colorblind = Settings.colorblind
 	_fx.reduced_motion = Settings.reduced_motion
+	_fx.shake_enabled = Settings.screen_shake
+	_apply_graphics()
+
+
+## Apply the Graphics settings to the live environment. Quality tiers gate the
+## expensive desktop features; the mobile renderer ignores what it can't do.
+func _apply_graphics() -> void:
+	if _env == null:
+		return
+	var q: int = Settings.graphics_quality
+	_env.glow_enabled = Settings.bloom_enabled
+	_env.fog_enabled = Settings.fog_enabled
+	_env.ssao_enabled = q >= 1
+	_env.ssr_enabled = q >= 2
+	_env.volumetric_fog_enabled = Settings.fog_enabled and q >= 2
+	_cam_attrs.dof_blur_far_enabled = q >= 2
+	RenderingServer.directional_shadow_atlas_set_size(
+		[2048, 4096, 4096, 8192][clampi(q, 0, 3)], true)
+	if _arena != null:
+		_arena.visible = Settings.arena_enabled
 
 
 func _apply_battle_speed() -> void:
@@ -887,6 +979,15 @@ func _on_battle_impact(impact_position: Vector3, attacker_type: int) -> void:
 	# feel alike. This is the moment the whole battle sells.
 	var col: Color = IMPACT_COLORS.get(attacker_type, Color(1.0, 0.75, 0.35))
 	_fx.signature_impact(attacker_type, impact_position, col, _impact_debris_color)
+	# Special powers, act II: the payoff. The queen calls lightning down, the
+	# golem splits the stone, the king's blade leaves a burning cross.
+	match attacker_type if Settings.powers_enabled else -1:
+		ChessTypes.Piece.QUEEN:
+			_fx.lightning(impact_position)
+		ChessTypes.Piece.ROOK:
+			_fx.ground_cracks(impact_position, Color(1.0, 0.55, 0.20))
+		ChessTypes.Piece.KING:
+			_fx.slash_cross(impact_position, Color(1.0, 0.85, 0.40))
 
 
 # ----------------------------------------------------------------------------
@@ -999,6 +1100,12 @@ func _on_check(side_in_check: int) -> void:
 	Audio.play_check()
 	Haptics.pulse("error")
 	_fx.shake(0.30)
+	for sq in _pieces:
+		var p: Piece3D = _pieces[sq]
+		if p != null and is_instance_valid(p) and p.piece_type == ChessTypes.Piece.KING \
+				and p.piece_color == side_in_check:
+			_fx.check_ring(p.position)
+			break
 	var who := "White" if side_in_check == ChessTypes.PieceColor.WHITE else "Black"
 	_status_label.text = "%s — Check!" % who
 
@@ -1045,6 +1152,7 @@ func _topple_king(loser_color: int) -> void:
 		var thud := func() -> void:
 			if is_instance_valid(p):
 				_fx.dust_puff(p.position, 1.5)
+				_fx.soul_wisp(p.position)
 			_fx.shake(0.45)
 			Haptics.pulse("impact")
 		t.parallel().tween_callback(thud).set_delay(0.62)

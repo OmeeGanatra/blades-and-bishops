@@ -96,13 +96,62 @@ func _ready() -> void:
 
 
 func _build_shared_resources() -> void:
-	# Two premium tile materials, shared across all 64 tiles. Low roughness:
-	# polished stone that catches the sky's color in its reflections.
-	_mat_light = _premium_material(LIGHT_ALBEDO, 0.24, 0.10)
-	_mat_dark = _premium_material(DARK_ALBEDO, 0.16, 0.35)
+	# Two REAL marble materials, shared across all 64 tiles: procedural ridged
+	# noise becomes veining, a second noise becomes a subtle surface normal
+	# map, and world-space triplanar mapping means every tile shows a unique
+	# slice of the slab instead of 64 copies of one pattern.
+	_mat_light = _marble_material(Color(0.87, 0.89, 0.93), Color(0.55, 0.58, 0.66),
+		0.22, 0.08, 3)
+	_mat_dark = _marble_material(Color(0.045, 0.047, 0.07), Color(0.17, 0.17, 0.23),
+		0.15, 0.32, 9)
 	# One shared inset-top slab mesh for every tile.
 	_tile_mesh = BoxMesh.new()
 	_tile_mesh.size = Vector3(TILE * TILE_INSET, TILE_THICKNESS, TILE * TILE_INSET)
+
+
+## Veined marble: ridged-noise albedo (veins live only on the ridge peaks of
+## the gradient), noise normal map, world triplanar so the pattern never
+## repeats tile to tile. Textures generate once at boot; materials are shared.
+func _marble_material(base: Color, vein: Color, roughness: float, metallic: float,
+		seed_val: int, uv_scale: float = 0.18) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color.WHITE
+	var n := FastNoiseLite.new()
+	n.seed = seed_val
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX
+	n.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	n.fractal_octaves = 4
+	n.frequency = 0.006
+	var tex := NoiseTexture2D.new()
+	tex.noise = n
+	tex.seamless = true
+	tex.width = 512
+	tex.height = 512
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.72, 1.0])
+	g.colors = PackedColorArray([base, base, vein])
+	tex.color_ramp = g
+	mat.albedo_texture = tex
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3.ONE * uv_scale
+	mat.roughness = roughness
+	mat.metallic = metallic
+	mat.metallic_specular = 0.6
+	var nn := FastNoiseLite.new()
+	nn.seed = seed_val + 7
+	nn.frequency = 0.02
+	var ntex := NoiseTexture2D.new()
+	ntex.noise = nn
+	ntex.seamless = true
+	ntex.as_normal_map = true
+	ntex.bump_strength = 3.0
+	ntex.width = 256
+	ntex.height = 256
+	mat.normal_enabled = true
+	mat.normal_texture = ntex
+	mat.normal_scale = 0.3
+	return mat
 
 
 ## Premium PBR-lite StandardMaterial3D: albedo + roughness + light metallic,
@@ -138,9 +187,9 @@ func _build_tiles() -> void:
 
 
 func _build_frame() -> void:
-	# A refined raised rim in dark slate, with a chamfer catching the sky.
+	# A refined raised rim in grained dark slate, with a chamfer catching the sky.
 	# Built as four bars around the field so the centre stays open for tiles.
-	var mat := _premium_material(FRAME_ALBEDO, 0.30, 0.25)
+	var mat := _marble_material(FRAME_ALBEDO, Color(0.15, 0.16, 0.21), 0.30, 0.25, 5, 0.32)
 
 	var half := TILE * 4.0            # half the 8x8 field extent
 	var outer := half + FRAME_WIDTH   # outer edge of the rim

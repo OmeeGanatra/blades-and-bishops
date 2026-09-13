@@ -32,6 +32,13 @@ var _coords_check: CheckButton
 var _colorblind_check: CheckButton
 var _reduced_motion_check: CheckButton
 
+var _quality_opt: OptionButton
+var _bloom_check: CheckButton
+var _fog_check: CheckButton
+var _arena_check: CheckButton
+var _powers_check: CheckButton
+var _shake_check: CheckButton
+
 # Guards against feedback loops while open() programmatically sets control values.
 var _populating: bool = false
 
@@ -100,6 +107,10 @@ func _build_ui() -> void:
 	scroll.add_child(col)
 
 	_build_game_section(col)
+	col.add_child(HSeparator.new())
+	_build_graphics_section(col)
+	col.add_child(HSeparator.new())
+	_build_battle_section(col)
 	col.add_child(HSeparator.new())
 	_build_sound_section(col)
 	col.add_child(HSeparator.new())
@@ -176,6 +187,53 @@ func _build_game_section(col: VBoxContainer) -> void:
 	_coach_check.toggled.connect(_on_coach_toggled)
 	r4.add_child(_coach_check)
 	col.add_child(r4)
+
+
+func _build_graphics_section(col: VBoxContainer) -> void:
+	col.add_child(_section_label("GRAPHICS"))
+
+	var r1 := _row("Quality")
+	_quality_opt = OptionButton.new()
+	_touch(_quality_opt, 230)
+	for label in ["Low", "Medium", "High", "Ultra"]:
+		_quality_opt.add_item(label)
+	_quality_opt.item_selected.connect(_on_quality_selected)
+	r1.add_child(_quality_opt)
+	col.add_child(r1)
+
+	var r2 := _row("Bloom / glow")
+	_bloom_check = _make_check_button()
+	_bloom_check.toggled.connect(_on_bloom_toggled)
+	r2.add_child(_bloom_check)
+	col.add_child(r2)
+
+	var r3 := _row("Atmospheric fog")
+	_fog_check = _make_check_button()
+	_fog_check.toggled.connect(_on_fog_toggled)
+	r3.add_child(_fog_check)
+	col.add_child(r3)
+
+	var r4 := _row("Arena scenery")
+	_arena_check = _make_check_button()
+	_arena_check.toggled.connect(_on_arena_toggled)
+	r4.add_child(_arena_check)
+	col.add_child(r4)
+
+
+func _build_battle_section(col: VBoxContainer) -> void:
+	col.add_child(_section_label("BATTLE SPECTACLE"))
+
+	var r1 := _row("Special powers")
+	_powers_check = _make_check_button()
+	_powers_check.toggled.connect(_on_powers_toggled)
+	r1.add_child(_powers_check)
+	col.add_child(r1)
+
+	var r2 := _row("Screen shake")
+	_shake_check = _make_check_button()
+	_shake_check.toggled.connect(_on_shake_toggled)
+	r2.add_child(_shake_check)
+	col.add_child(r2)
 
 
 func _build_sound_section(col: VBoxContainer) -> void:
@@ -262,6 +320,13 @@ func _read_from_stores() -> void:
 	_sfx_slider.value = Settings.sfx_volume
 	_music_check.button_pressed = Settings.music_enabled
 	_music_slider.value = Settings.music_volume
+
+	_quality_opt.selected = clampi(Settings.graphics_quality, 0, 3)
+	_bloom_check.button_pressed = Settings.bloom_enabled
+	_fog_check.button_pressed = Settings.fog_enabled
+	_arena_check.button_pressed = Settings.arena_enabled
+	_powers_check.button_pressed = Settings.powers_enabled
+	_shake_check.button_pressed = Settings.screen_shake
 
 	_haptics_check.button_pressed = Settings.haptics_enabled
 	_coords_check.button_pressed = Settings.show_coordinates
@@ -354,4 +419,46 @@ func _on_reduced_motion_toggled(pressed: bool) -> void:
 	if _populating:
 		return
 	Settings.reduced_motion = pressed
+	Settings.save()
+
+
+func _on_quality_selected(idx: int) -> void:
+	if _populating:
+		return
+	Settings.graphics_quality = idx
+	Settings.save()
+
+
+func _on_bloom_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.bloom_enabled = pressed
+	Settings.save()
+
+
+func _on_fog_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.fog_enabled = pressed
+	Settings.save()
+
+
+func _on_arena_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.arena_enabled = pressed
+	Settings.save()
+
+
+func _on_powers_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.powers_enabled = pressed
+	Settings.save()
+
+
+func _on_shake_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.screen_shake = pressed
 	Settings.save()

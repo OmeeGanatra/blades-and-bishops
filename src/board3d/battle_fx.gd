@@ -12,6 +12,8 @@ extends Node3D
 
 ## Mirrors Settings.reduced_motion; the integrator keeps this in sync.
 var reduced_motion: bool = false
+## Mirrors Settings.screen_shake — lets players keep effects but calm the camera.
+var shake_enabled: bool = true
 
 var _camera: Camera3D = null
 var _trauma: float = 0.0
@@ -74,7 +76,7 @@ func hitstop(duration: float = 0.07, scale: float = 0.05) -> void:
 ## Add shake trauma in [0,1]; intensity falls off as trauma^2 so small bumps
 ## stay subtle and big hits feel violent.
 func shake(amount: float) -> void:
-	if reduced_motion:
+	if reduced_motion or not shake_enabled:
 		return
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
@@ -215,6 +217,161 @@ func promote_beam(pos: Vector3) -> void:
 
 
 # ---------------------------------------------------------------------------
+# Special powers — each piece's signature sorcery, layered over the duels
+# ---------------------------------------------------------------------------
+
+## A spinning doom-rune branded under the victim the moment its fate is sealed.
+## Fades in as the attacker approaches, spins through the fight, burns out.
+func power_mark(pos: Vector3, color: Color) -> void:
+	var root := Node3D.new()
+	root.position = pos + Vector3(0, 0.035, 0)
+	add_child(root)
+	var mat := _emissive(color, 1.8)
+	mat.albedo_color.a = 0.0
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.5
+	tm.outer_radius = 0.56
+	tm.rings = 28
+	tm.ring_segments = 4
+	ring.mesh = tm
+	ring.material_override = mat
+	ring.scale = Vector3(1, 0.25, 1)
+	root.add_child(ring)
+	var inner := MeshInstance3D.new()
+	var tm2 := TorusMesh.new()
+	tm2.inner_radius = 0.26
+	tm2.outer_radius = 0.31
+	tm2.rings = 20
+	tm2.ring_segments = 4
+	inner.mesh = tm2
+	inner.material_override = mat
+	inner.scale = Vector3(1, 0.25, 1)
+	root.add_child(inner)
+	for i in 3:
+		var spoke := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.02, 0.012, 0.05)
+		spoke.mesh = bm
+		spoke.material_override = mat
+		spoke.rotation.y = TAU * float(i) / 6.0
+		root.add_child(spoke)
+
+	var spin := root.create_tween()
+	spin.set_loops()
+	spin.tween_property(root, "rotation:y", TAU, 2.2).as_relative()
+	var life := root.create_tween()
+	life.tween_property(mat, "albedo_color:a", 0.85, 0.4)
+	life.tween_property(mat, "albedo_color:a", 0.0, 0.6).set_delay(2.6)
+	life.tween_callback(root.queue_free)
+
+
+## The queen's judgement: a forked lightning strike out of the night sky.
+func lightning(pos: Vector3) -> void:
+	_bolt(pos, 0.0)
+	_bolt(pos, 0.07)
+	_spawn_flash(pos + Vector3(0, 1.4, 0), Color(0.85, 0.7, 1.0), 11.0, 0.3)
+
+
+func _bolt(pos: Vector3, delay: float) -> void:
+	var root := Node3D.new()
+	root.visible = false
+	add_child(root)
+	var mat := _emissive(Color(0.92, 0.85, 1.0), 5.0)
+	var top := pos + Vector3(randf_range(-0.9, 0.9), 5.8, randf_range(-0.9, 0.9))
+	var points: Array[Vector3] = [top]
+	var steps := 6
+	for i in range(1, steps):
+		var f := float(i) / float(steps)
+		var p := top.lerp(pos, f)
+		p += Vector3(randf_range(-0.4, 0.4), 0, randf_range(-0.4, 0.4)) * (1.0 - f)
+		points.append(p)
+	points.append(pos)
+	for i in points.size() - 1:
+		var a := points[i]
+		var b := points[i + 1]
+		var seg := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.045, 0.045, a.distance_to(b))
+		seg.mesh = bm
+		seg.material_override = mat
+		root.add_child(seg)
+		seg.global_position = (a + b) * 0.5
+		seg.look_at(b, Vector3.RIGHT if absf(a.x - b.x) < 0.01 and absf(a.z - b.z) < 0.01 else Vector3.UP)
+	var t := root.create_tween()
+	t.tween_interval(maxf(delay, 0.001))
+	t.tween_callback(func() -> void: root.visible = true)
+	t.tween_interval(0.06)
+	t.tween_callback(func() -> void: root.visible = false)
+	t.tween_interval(0.04)
+	t.tween_callback(func() -> void: root.visible = true)
+	t.tween_property(mat, "albedo_color:a", 0.0, 0.12)
+	t.tween_callback(root.queue_free)
+
+
+## The golem's earthquake: glowing fissures torn radially through the stone.
+func ground_cracks(pos: Vector3, color: Color) -> void:
+	for i in 7:
+		var yaw := randf() * TAU
+		var length := randf_range(0.55, 1.35)
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(length, 0.014, 0.05)
+		mi.mesh = bm
+		var mat := _emissive(color, 2.2)
+		mi.material_override = mat
+		mi.position = pos + Vector3(cos(yaw) * length * 0.55, 0.03, sin(yaw) * length * 0.55)
+		mi.rotation.y = -yaw
+		mi.scale = Vector3(0.2, 1, 1)
+		add_child(mi)
+		var t := mi.create_tween()
+		t.tween_property(mi, "scale:x", 1.0, 0.12) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+		t.tween_property(mat, "albedo_color:a", 0.0, 1.1).set_delay(0.25)
+		t.tween_callback(mi.queue_free)
+
+
+## The king's executioner flourish: a golden cross-slash flaring at the hit.
+func slash_cross(pos: Vector3, color: Color) -> void:
+	for yaw in [PI * 0.25, -PI * 0.25]:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.7, 0.05, 0.11)
+		mi.mesh = bm
+		var mat := _emissive(color, 3.0)
+		mi.material_override = mat
+		mi.position = pos + Vector3(0, 0.65, 0)
+		mi.rotation.y = yaw
+		mi.scale = Vector3(0.15, 1, 1)
+		add_child(mi)
+		var t := mi.create_tween()
+		t.tween_property(mi, "scale:x", 1.0, 0.09) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+		t.tween_property(mat, "albedo_color:a", 0.0, 0.30)
+		t.tween_callback(mi.queue_free)
+
+
+## Dust kicked up along the cavalry's charge lane.
+func charge_wake(from: Vector3, to: Vector3) -> void:
+	for i in 4:
+		var f := float(i) / 4.0
+		var at := from.lerp(to, f)
+		get_tree().create_timer(0.55 + f * 0.35).timeout.connect(func() -> void:
+			dust_puff(at, 0.7))
+
+
+## Warning ring around a checked king: wide, red, unmistakable.
+func check_ring(pos: Vector3) -> void:
+	_spawn_shockwave(pos + Vector3(0, 0.08, 0), Color(1.0, 0.25, 0.2), 2.4, 0.75)
+
+
+## The fallen king's spirit leaving the field.
+func soul_wisp(pos: Vector3) -> void:
+	_spawn_burst(pos + Vector3(0, 0.5, 0), _spark_mesh, Color(0.8, 0.9, 1.0), 14, 1.6,
+		Vector3.UP, 14.0, 0.35, 0.9, Vector3(0, 0.9, 0), 0.35, 0.7, 2.6)
+
+
+# ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
 
@@ -257,7 +414,7 @@ func _spawn_burst(pos: Vector3, mesh: Mesh, color: Color, amount: int,
 
 
 ## Expanding, fading ring on the ground — sells the impact's force.
-func _spawn_shockwave(pos: Vector3, color: Color) -> void:
+func _spawn_shockwave(pos: Vector3, color: Color, scale_to: float = 1.7, time: float = 0.38) -> void:
 	var mi := MeshInstance3D.new()
 	var tm := TorusMesh.new()
 	tm.inner_radius = 0.42
@@ -272,9 +429,9 @@ func _spawn_shockwave(pos: Vector3, color: Color) -> void:
 	add_child(mi)
 	var t := mi.create_tween()
 	t.set_parallel(true)
-	t.tween_property(mi, "scale", Vector3(1.7, 0.25, 1.7), 0.38) \
+	t.tween_property(mi, "scale", Vector3(scale_to, 0.25, scale_to), time) \
 		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
-	t.tween_property(mat, "albedo_color:a", 0.0, 0.38)
+	t.tween_property(mat, "albedo_color:a", 0.0, time)
 	t.chain().tween_callback(mi.queue_free)
 
 
