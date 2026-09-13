@@ -31,6 +31,11 @@ signal battle_focus(midpoint: Vector3)
 ## piece-appropriate cue. Timed via the descriptor's "impact_at" fraction.
 signal battle_impact(impact_position: Vector3, attacker_type: int)
 
+## Emitted on each non-lethal counter-blow of the EXCHANGE phase (the defender
+## fighting back before the kill). Separate from battle_impact so the
+## exactly-once kill-hit contract stays intact for haptics and scoring.
+signal counter_blow(impact_position: Vector3)
+
 ## Multiplies playback speed. Every tween duration is divided by this.
 ## 0.5 = cinematic, 1.0 = normal, 2.0 = quick, 3.0 = very fast.
 @export var speed_scale: float = 1.0
@@ -148,6 +153,18 @@ func play_capture(attacker: Node3D, defender: Node3D, attacker_type: int, defend
 			brace_anim.play("brace", -1.0, maxf(speed_scale, 0.01))
 		battle_focus.emit((attacker.global_position + defender.global_position) * 0.5)
 	await _wait(_dur(_override(descriptor, "windup", WINDUP_TIME)))
+
+	# --- EXCHANGE ---
+	# This is a WAR, not an execution: the defender counterattacks 0-2 times
+	# with its own signature strike; the attacker guards and staggers. Skipped
+	# at fast battle speeds (and by tap-to-skip) so quick play stays quick.
+	if defender != null and not _skip_requested and speed_scale < 1.8:
+		var swings := randi_range(0, 2)
+		for i in swings:
+			if _skip_requested:
+				break
+			await _play_counter(attacker, defender, defender_type)
+			await _wait(_dur(0.10))
 
 	# --- CLASH ---
 	# ART SEAM: prefer the descriptor's real attacker_clip when the attacker model
@@ -351,6 +368,50 @@ func _register_builtin_matchups() -> void:
 # ---------------------------------------------------------------------------
 # Real-clip (art) driving — used when a model exposes an AnimationPlayer
 # ---------------------------------------------------------------------------
+
+## One counter-blow: the defender lashes out with ITS signature attack (sped
+## up — desperation), the attacker takes it on the guard and staggers back.
+## Emits counter_blow at the swing's hit frame; never battle_impact.
+func _play_counter(attacker: Node3D, defender: Node3D, defender_type: int) -> void:
+	var mid: Vector3 = (attacker.global_position + defender.global_position) * 0.5
+	var sig: Dictionary = _signatures.get(defender_type, {})
+	var clip := String(sig.get("attacker_clip", ""))
+	var anim: AnimationPlayer = _clip_player(defender, clip)
+
+	var guard: AnimationPlayer = _clip_player(attacker, "brace")
+	if guard != null:
+		guard.play("brace", -1.0, maxf(speed_scale, 0.01) * 1.2)
+
+	if anim != null:
+		var spd := maxf(speed_scale, 0.01) * 1.35
+		_active_anim = anim
+		_active_anim_clip = clip
+		anim.play(clip, -1.0, spd)
+		var frac := clampf(float(sig.get("impact_at", 0.6)), 0.0, 1.0)
+		await _wait(anim.get_animation(clip).length * frac / spd)
+		counter_blow.emit(mid)
+		_knock_root(attacker, defender.global_position)
+		if _skip_requested:
+			anim.seek(anim.get_animation(clip).length, true)
+		elif anim.is_playing() and anim.current_animation == clip:
+			await anim.animation_finished
+		_clear_active_anim(anim)
+	else:
+		# Art-free fallback: a quick feint lunge (used by bare-node tests).
+		var origin: Vector3 = defender.global_position
+		var toward: Vector3 = (attacker.global_position - origin) * 0.35
+		var t: Tween = _new_tween()
+		t.tween_property(defender, "global_position", origin + toward, 0.12) \
+			.set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+		t.tween_callback(func() -> void: counter_blow.emit(mid))
+		t.tween_property(defender, "global_position", origin, 0.16) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+		await _await_tween(t)
+
+	# The attacker shrugs off the guard stance before its own killing sequence.
+	if attacker.has_method("play_anim"):
+		attacker.play_anim("idle")
+
 
 ## Resolve the AnimationPlayer that can play `clip` on `node`, or null.
 ## Guards every step so a plain Node3D (no get_animation_player method), a node

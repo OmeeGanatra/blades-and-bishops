@@ -10,6 +10,11 @@ extends Node3D
 ## small ambient particle system — fine on the mobile renderer.
 
 const STONE := Color(0.11, 0.11, 0.145)
+
+# The four brazier lights; desktop quality tiers can turn their shadows on.
+var _torch_lights: Array[OmniLight3D] = []
+# Per-torch flicker parameters so battle mode can restart them hotter.
+var _torch_flickers: Array[Dictionary] = []
 const DARK_STONE := Color(0.085, 0.085, 0.115)
 const FLAME := Color(1.0, 0.55, 0.18)
 
@@ -162,16 +167,15 @@ func _build_brazier(base: Vector3) -> void:
 	light.shadow_enabled = false
 	light.position = base + Vector3(0, col_y + 2.6, 0)
 	add_child(light)
+	_torch_lights.append(light)
 
 	# Randomized, phase-offset flicker per torch so the four never sync up.
 	var lo := randf_range(1.9, 2.2)
 	var hi := randf_range(2.7, 3.1)
 	var period := randf_range(0.14, 0.22)
-	var lt := light.create_tween()
-	lt.set_loops()
-	lt.tween_property(light, "light_energy", hi, period)
-	lt.tween_property(light, "light_energy", lo, period * 1.3)
-	lt.tween_property(light, "light_energy", (lo + hi) * 0.55, period * 0.8)
+	var entry := {"light": light, "lo": lo, "hi": hi, "period": period, "tween": null}
+	_torch_flickers.append(entry)
+	_start_flicker(entry, 1.0)
 	var ft := flame.create_tween()
 	ft.set_loops()
 	ft.tween_property(flame, "scale", Vector3(1.15, 1.25, 1.15), period * 1.4) \
@@ -270,6 +274,36 @@ func _build_motes() -> void:
 	p.material_override = mat
 	p.position = Vector3(0, 1.6, 0)
 	add_child(p)
+
+
+## (Re)start one torch's energy flicker; `heat` > 1 burns hotter and faster.
+func _start_flicker(entry: Dictionary, heat: float) -> void:
+	var old_t: Tween = entry.get("tween")
+	if old_t != null and old_t.is_valid():
+		old_t.kill()
+	var light: OmniLight3D = entry["light"]
+	var lo: float = entry["lo"] * heat
+	var hi: float = entry["hi"] * heat * (1.15 if heat > 1.0 else 1.0)
+	var period: float = entry["period"] / (1.6 if heat > 1.0 else 1.0)
+	var lt := light.create_tween()
+	lt.set_loops()
+	lt.tween_property(light, "light_energy", hi, period)
+	lt.tween_property(light, "light_energy", lo, period * 1.3)
+	lt.tween_property(light, "light_energy", (lo + hi) * 0.55, period * 0.8)
+	entry["tween"] = lt
+
+
+## During battles the whole arena leans in: torches blaze hotter and faster.
+func set_battle_mode(active: bool) -> void:
+	for entry in _torch_flickers:
+		_start_flicker(entry, 1.55 if active else 1.0)
+
+
+## Flickering torch shadows — the single biggest "the fire is real" cue.
+## Desktop-only (four shadowed omnis are too dear for phones).
+func set_torch_shadows(enabled: bool) -> void:
+	for l in _torch_lights:
+		l.shadow_enabled = enabled
 
 
 func _build_probe() -> void:

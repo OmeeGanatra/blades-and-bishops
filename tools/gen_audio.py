@@ -339,6 +339,37 @@ def sfx_impact_arcane():
         delay_into(boom, 150, 1.0, n_total)), 1.5), 0.22)
 
 
+def sfx_clash():
+    # Steel meeting steel mid-exchange: bright ring, quick, no kill weight.
+    n = n_of(0.30)
+    return roomify(saturate(mix(
+        crack(8, 3200, 0.9, 71),
+        modal(840, [1.0, 1.51, 2.39, 3.46], [0.14, 0.10, 0.07, 0.05], n, 73),
+        thump(150, 90, 0.06, 0.35)), 1.3), 0.12)
+
+
+def sfx_battle_drums():
+    # Seamless 1.8s war-drum loop: toms marching, last hit fully decayed by
+    # the seam. NO roomify — reflections would smear across the loop point.
+    n_total = n_of(1.8)
+    out = [0.0] * n_total
+    pattern = [(0.00, 1.0, 62), (0.30, 0.55, 58), (0.60, 0.8, 55),
+               (0.90, 1.0, 62), (1.20, 0.6, 58), (1.35, 0.5, 70), (1.50, 0.9, 52)]
+    for (t, amp, f0) in pattern:
+        hit = mix(thump(f0, f0 * 0.55, 0.22, amp),
+                  env(lowpass(noise(n_of(0.03), 0.35 * amp, int(t * 100) + 3), 900),
+                      decay(n_of(0.03), 0.008)))
+        start = int(t * SR)
+        for i, v in enumerate(hit):
+            if start + i < n_total:
+                out[start + i] += v
+    # Low war-pulse under everything, exactly loop-periodic.
+    pulse = [0.16 * math.sin(2.0 * math.pi * 2.0 * i / SR) *
+             (0.6 + 0.4 * math.sin(2.0 * math.pi * i / n_total)) for i in range(n_total)]
+    sub = env(sine(48, n_total, 0.22), [1.0] * n_total)
+    return saturate(mix(out, pulse, sub), 1.25)
+
+
 def sfx_check():
     # A warning, not a wound: tense dissonant swell with a heartbeat under it.
     n = n_of(0.55)
@@ -372,6 +403,8 @@ def main():
     write("impact_trample", sfx_impact_trample())
     write("impact_magic", sfx_impact_magic())
     write("impact_arcane", sfx_impact_arcane())
+    write("clash", sfx_clash())
+    write("battle_drums", sfx_battle_drums())
     write("check", sfx_check())
     write("checkmate", sfx_checkmate())
     print("=== audio foley set complete ===")

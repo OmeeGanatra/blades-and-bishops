@@ -34,6 +34,11 @@ var _leather: StandardMaterial3D
 var _trim: StandardMaterial3D
 var _steel: StandardMaterial3D
 var _ember: StandardMaterial3D
+var _skin: StandardMaterial3D
+var _hair: StandardMaterial3D
+var _eye_white: StandardMaterial3D
+var _iris: StandardMaterial3D
+var _lips: StandardMaterial3D
 
 
 func _initialize() -> void:
@@ -136,6 +141,17 @@ func _build_wardrobe(is_white: bool) -> void:
 	_ember.emission_enabled = true
 	_ember.emission = Color(1.0, 0.35, 0.10)
 	_ember.emission_energy_multiplier = 2.0
+	if is_white:
+		_skin = _mat(Color(0.85, 0.70, 0.60), 0.0, 0.55)
+		_hair = _mat(Color(0.30, 0.22, 0.15), 0.0, 0.8)
+		_lips = _mat(Color(0.62, 0.38, 0.34), 0.0, 0.6)
+	else:
+		# The obsidian army: ashen violet-grey skin, near-black hair.
+		_skin = _mat(Color(0.46, 0.44, 0.55), 0.0, 0.55)
+		_hair = _mat(Color(0.09, 0.09, 0.12), 0.0, 0.8)
+		_lips = _mat(Color(0.32, 0.26, 0.38), 0.0, 0.6)
+	_eye_white = _mat(Color(0.93, 0.91, 0.87), 0.0, 0.35)
+	_iris = _mat(Color(0.10, 0.13, 0.18), 0.0, 0.25)
 	_body = _armor
 	_accent = _trim
 
@@ -146,6 +162,11 @@ static func _mat(albedo: Color, metallic: float, roughness: float) -> StandardMa
 	m.metallic = metallic
 	m.roughness = roughness
 	m.metallic_specular = 0.6
+	# Lacquer pass on anything metallic: armor and gold read as polished.
+	if metallic > 0.5:
+		m.clearcoat_enabled = true
+		m.clearcoat = 0.55
+		m.clearcoat_roughness = 0.28
 	return m
 
 
@@ -203,6 +224,16 @@ static func _cone(r: float, h: float) -> CylinderMesh:
 	return _cyl(0.0, r, h)
 
 
+## Smooth sphere for heads and facial features (worth the extra triangles).
+static func _sph_hi(r: float) -> SphereMesh:
+	var m := SphereMesh.new()
+	m.radius = r
+	m.height = r * 2.0
+	m.radial_segments = 18
+	m.rings = 12
+	return m
+
+
 ## Y-aligned capsule — the organic limb primitive (low-poly for mobile).
 static func _cap(r: float, h: float) -> CapsuleMesh:
 	var m := CapsuleMesh.new()
@@ -238,6 +269,7 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 			var leg := _j(hips, "Leg%s" % ("L" if side < 0 else "R"),
 				Vector3(0.085 * side, 0, 0))
 			_mm(leg, _cap(0.056, leg_len), Vector3(0, -leg_len * 0.5, 0), Vector3.ZERO, _armor)
+			_mm(leg, _sph(0.058), Vector3(0, -leg_len * 0.55, 0.012), Vector3.ZERO, _armor) # knee
 			_mm(leg, _box(0.12, 0.055, 0.20), Vector3(0, -leg_len + 0.028, 0.035),
 				Vector3.ZERO, _leather)
 			legs.append(leg)
@@ -250,8 +282,9 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 	_mm(torso, _box(0.07, 0.055, 0.23), Vector3(0, 0.02, 0), Vector3.ZERO, _trim)
 
 	var head := _j(torso, "Head", Vector3(0, shoulder_y + 0.10, 0))
-	_mm(head, _cyl(0.055, 0.07, 0.06), Vector3(0, -0.05, 0), Vector3.ZERO, _cloth)
-	_mm(head, _sph(0.115), Vector3(0, 0.08, 0), Vector3.ZERO, _cloth)
+	_mm(head, _cyl(0.05, 0.062, 0.07), Vector3(0, -0.045, 0), Vector3.ZERO, _skin)  # neck
+	_mm(head, _sph_hi(0.115), Vector3(0, 0.08, 0), Vector3.ZERO, _skin)             # skull
+	_mm(head, _sph_hi(0.055), Vector3(0, -0.005, 0.055), Vector3.ZERO, _skin)       # jaw/chin
 
 	var arms: Dictionary = {}
 	for side in [-1.0, 1.0]:
@@ -259,6 +292,7 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 		var arm := _j(torso, "Arm%s" % nm, Vector3(0.175 * side, shoulder_y, 0))
 		_mm(arm, _sph(0.082), Vector3(0, 0.015, 0), Vector3.ZERO, _armor)  # pauldron
 		_mm(arm, _cap(0.047, arm_len), Vector3(0, -arm_len * 0.5, 0), Vector3.ZERO, _armor)
+		_mm(arm, _sph(0.052), Vector3(0, -arm_len * 0.52, 0.004), Vector3.ZERO, _armor) # elbow
 		var hand := _j(arm, "Hand%s" % nm, Vector3(0, -arm_len, 0))
 		_mm(hand, _sph(0.055), Vector3.ZERO, Vector3.ZERO, _leather)
 		arms["Arm%s" % nm] = arm
@@ -269,15 +303,60 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 	return out
 
 
+## A real face on the Head joint: eyes with irises, brow, nose, mouth — and
+## per-character options (beard, lips, hair, aged grey brows). All features
+## sit on the +Z hemisphere, the authored "toward the enemy" side.
+func _build_face(head: Node3D, opts: Dictionary = {}) -> void:
+	var brow_mat: StandardMaterial3D = _hair
+	if opts.get("aged", false):
+		brow_mat = _mat(Color(0.75, 0.75, 0.73), 0.0, 0.85)
+	for side in [-1.0, 1.0]:
+		# Eye: white orb inset into the skull, iris riding its front.
+		_mm(head, _sph_hi(0.026), Vector3(0.043 * side, 0.095, 0.095), Vector3.ZERO, _eye_white)
+		_mm(head, _sph_hi(0.0125), Vector3(0.045 * side, 0.095, 0.117), Vector3.ZERO, _iris)
+		# Brow: a small angled ledge above each eye.
+		_mm(head, _box(0.052, 0.012, 0.02), Vector3(0.045 * side, 0.128, 0.102),
+			Vector3(deg_to_rad(12), 0, deg_to_rad(-8.0 * side)), brow_mat)
+	# Nose: a slim wedge down the centreline.
+	_mm(head, _box(0.024, 0.05, 0.026), Vector3(0, 0.075, 0.112),
+		Vector3(deg_to_rad(8), 0, 0), _skin)
+	_mm(head, _sph_hi(0.016), Vector3(0, 0.052, 0.121), Vector3.ZERO, _skin)
+	# Mouth.
+	if opts.get("lips", false):
+		_mm(head, _box(0.05, 0.014, 0.014), Vector3(0, 0.022, 0.108), Vector3.ZERO, _lips)
+	else:
+		_mm(head, _box(0.044, 0.008, 0.012), Vector3(0, 0.024, 0.108), Vector3.ZERO,
+			_mat(Color(0.25, 0.16, 0.14), 0.0, 0.8))
+	# Ears.
+	if not opts.get("no_ears", false):
+		for side in [-1.0, 1.0]:
+			_mm(head, _sph_hi(0.024), Vector3(0.108 * side, 0.075, 0.01), Vector3.ZERO, _skin)
+	# Beard: a collar of short cones under the jaw.
+	if opts.get("beard", false):
+		var beard_mat: StandardMaterial3D = brow_mat if opts.get("aged", false) else _hair
+		for i in 5:
+			var a: float = (float(i) - 2.0) * 0.38
+			_mm(head, _cone(0.021, 0.075), Vector3(sin(a) * 0.07, -0.028, cos(a) * 0.07 + 0.03),
+				Vector3(deg_to_rad(172), 0, 0), beard_mat)
+	# Hair: a swept cap hugging the back of the skull — clear of the face and
+	# temples so portraits read from any camera orbit.
+	if opts.get("hair", false):
+		var cap := _sph_hi(0.121)
+		var mi := _mm(head, cap, Vector3(0, 0.10, -0.048), Vector3.ZERO, _hair)
+		mi.scale = Vector3(0.94, 0.9, 0.78)
+
+
 # ---------------------------------------------------------------------------
 # The six combatants
 # ---------------------------------------------------------------------------
 
 func _build_pawn(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.34, 0.34, 0.26, 0.24, false)
-	# Footman: round steel helm with brim and nasal, spear with a leaf blade,
-	# a strapped round-ish shield with a gold boss.
-	_mm(j["Head"], _sph(0.132), Vector3(0, 0.10, 0), Vector3.ZERO, _armor)
+	# Footman: a young soldier's face under an open steel helm with a nasal
+	# guard, spear with a leaf blade, a strapped shield with a gold boss.
+	_build_face(j["Head"], {"no_ears": true})
+	var helm := _mm(j["Head"], _sph(0.132), Vector3(0, 0.10, -0.012), Vector3.ZERO, _armor)
+	helm.scale = Vector3(1.0, 1.0, 0.82)
 	_mm(j["Head"], _torus(0.14, 0.024), Vector3(0, 0.055, 0), Vector3(deg_to_rad(90), 0, 0), _armor)
 	_mm(j["Head"], _box(0.028, 0.09, 0.02), Vector3(0, 0.05, 0.115), Vector3.ZERO, _armor)
 	_mm(j["Head"], _box(0.03, 0.09, 0.15), Vector3(0, 0.215, 0), Vector3.ZERO, _trim)  # crest
@@ -313,14 +392,24 @@ func _build_knight(rig: Node3D) -> Dictionary:
 	_mm(hhead, _box(0.135, 0.06, 0.14), Vector3(0, 0.055, 0.10), Vector3(deg_to_rad(16), 0, 0), _armor) # chanfron
 	_mm(hhead, _cone(0.032, 0.09), Vector3(-0.05, 0.10, -0.02), Vector3.ZERO, _cloth)
 	_mm(hhead, _cone(0.032, 0.09), Vector3(0.05, 0.10, -0.02), Vector3.ZERO, _cloth)
+	# A living horse's face: dark wet eyes, flared nostrils, a mouth line.
+	for hs in [-1.0, 1.0]:
+		_mm(hhead, _sph_hi(0.014), Vector3(0.064 * hs, 0.048, 0.118), Vector3.ZERO, _eye_white)
+		_mm(hhead, _sph_hi(0.008), Vector3(0.067 * hs, 0.048, 0.128), Vector3.ZERO, _iris)
+		_mm(hhead, _sph_hi(0.009), Vector3(0.028 * hs, -0.005, 0.224), Vector3.ZERO, _iris)  # nostril
+	_mm(hhead, _box(0.062, 0.006, 0.012), Vector3(0, -0.035, 0.215), Vector3(deg_to_rad(16), 0, 0), _hair)
+	_mm(hhead, _cone(0.02, 0.07), Vector3(0, 0.085, 0.04), Vector3(deg_to_rad(-30), 0, 0), _hair) # forelock
 	var rider := _j(horse, "Torso", Vector3(0, 0.26, -0.04))
 	_mm(rider, _cap(0.115, 0.28), Vector3(0, 0.12, 0), Vector3.ZERO, _cloth)
 	_mm(rider, _box(0.23, 0.20, 0.17), Vector3(0, 0.14, 0), Vector3.ZERO, _armor)
 	_mm(rider, _box(0.25, 0.05, 0.19), Vector3(0, 0.02, 0), Vector3.ZERO, _leather)
 	var rhead := _j(rider, "RiderHead", Vector3(0, 0.34, 0))
-	_mm(rhead, _sph(0.10), Vector3.ZERO, Vector3.ZERO, _cloth)
+	_mm(rhead, _sph(0.10), Vector3.ZERO, Vector3.ZERO, _skin)
 	_mm(rhead, _sph(0.115), Vector3(0, 0.035, 0), Vector3.ZERO, _armor)      # great helm
-	_mm(rhead, _box(0.09, 0.018, 0.02), Vector3(0, 0.01, 0.105), Vector3.ZERO, _armor) # visor slit
+	_mm(rhead, _box(0.09, 0.018, 0.022), Vector3(0, 0.01, 0.105),
+		Vector3.ZERO, _mat(Color(0.03, 0.03, 0.04), 0.0, 0.9))              # open visor slit
+	for vs in [-1.0, 1.0]:
+		_mm(rhead, _sph_hi(0.0085), Vector3(0.026 * vs, 0.01, 0.114), Vector3.ZERO, _eye_white)
 	_mm(rhead, _cone(0.03, 0.14), Vector3(0, 0.16, -0.02), Vector3.ZERO, _trim)        # plume
 	var arm := _j(rider, "ArmR", Vector3(0.15, 0.22, 0))
 	_mm(arm, _sph(0.07), Vector3(0, 0.01, 0), Vector3.ZERO, _armor)
@@ -337,7 +426,8 @@ func _build_knight(rig: Node3D) -> Dictionary:
 
 func _build_bishop(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.46, 0.46, 0.26, 0.24, true)
-	# High cleric: banded mitre, stole down the chest, crozier with an ember orb.
+	# High cleric: an old bearded face under the banded mitre, stole, crozier.
+	_build_face(j["Head"], {"aged": true, "beard": true})
 	_mm(j["Head"], _cone(0.115, 0.30), Vector3(0, 0.21, 0), Vector3.ZERO, _cloth)
 	_mm(j["Head"], _cyl(0.118, 0.118, 0.035), Vector3(0, 0.085, 0), Vector3.ZERO, _trim)
 	_mm(j["Chest"], _box(0.055, 0.26, 0.02), Vector3(-0.07, 0.14, 0.105), Vector3.ZERO, _trim)
@@ -371,9 +461,13 @@ func _build_rook(rig: Node3D) -> Dictionary:
 	_mm(head, _box(0.40, 0.14, 0.34), Vector3.ZERO, Vector3.ZERO, _armor)
 	for xz in [[-0.14, -0.12], [0.14, -0.12], [-0.14, 0.12], [0.14, 0.12]]:
 		_mm(head, _box(0.11, 0.13, 0.11), Vector3(xz[0], 0.13, xz[1]), Vector3.ZERO, _armor)
-	# Ember eyes glaring out from under the battlements.
+	# The furnace face: heavy brow slab, ember eyes, a glowing cracked maw.
+	_mm(head, _box(0.34, 0.05, 0.06), Vector3(0, 0.035, 0.165), Vector3(deg_to_rad(12), 0, 0), _armor)
 	_mm(head, _box(0.06, 0.035, 0.02), Vector3(-0.09, -0.02, 0.175), Vector3.ZERO, _ember)
 	_mm(head, _box(0.06, 0.035, 0.02), Vector3(0.09, -0.02, 0.175), Vector3.ZERO, _ember)
+	_mm(torso, _box(0.16, 0.022, 0.02), Vector3(0, 0.40, 0.185), Vector3.ZERO, _ember)
+	_mm(torso, _box(0.05, 0.018, 0.02), Vector3(-0.10, 0.385, 0.185), Vector3(0, 0, deg_to_rad(18)), _ember)
+	_mm(torso, _box(0.05, 0.018, 0.02), Vector3(0.10, 0.385, 0.185), Vector3(0, 0, deg_to_rad(-18)), _ember)
 	var out := {"Body": hips, "Chest": torso, "Head": head, "Legs": legs}
 	for side in [-1.0, 1.0]:
 		var nm: String = "L" if side < 0 else "R"
@@ -390,7 +484,8 @@ func _build_rook(rig: Node3D) -> Dictionary:
 
 func _build_queen(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.48, 0.48, 0.28, 0.26, true)
-	# Sorceress-queen: jeweled gold crown, necklace, scepter with an ember gem.
+	# Sorceress-queen: a poised face, swept hair, jeweled crown, scepter.
+	_build_face(j["Head"], {"lips": true, "hair": true})
 	_mm(j["Head"], _cyl(0.13, 0.105, 0.10), Vector3(0, 0.16, 0), Vector3.ZERO, _trim)
 	for i in 5:
 		var a: float = TAU * float(i) / 5.0
@@ -412,8 +507,9 @@ func _build_queen(rig: Node3D) -> Dictionary:
 
 func _build_king(rig: Node3D) -> Dictionary:
 	var j := _humanoid(rig, 0.38, 0.38, 0.28, 0.26, false)
-	# The monarch: jeweled crown, longsword with crossguard/fuller/pommel,
+	# The monarch: a stern bearded face beneath the jeweled crown; longsword,
 	# heater shield with a gold chevron, and the cape.
+	_build_face(j["Head"], {"beard": true, "hair": true})
 	_mm(j["Head"], _cyl(0.14, 0.115, 0.11), Vector3(0, 0.16, 0), Vector3.ZERO, _trim)
 	for i in 4:
 		var a: float = TAU * float(i) / 4.0

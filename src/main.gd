@@ -44,7 +44,10 @@ var _overlay: GameOverlay
 
 # HUD.
 var _status_label: Label
-var _score_label: Label
+var _pts_white_total: Label
+var _pts_white_list: Label
+var _pts_black_total: Label
+var _pts_black_list: Label
 var _undo_btn: Button
 var _settings_btn: Button
 var _menu_sheet: Control
@@ -109,6 +112,14 @@ func _ready() -> void:
 	_apply_battle_speed()
 	_on_settings_changed()
 	Audio.start_music()
+
+	# Simmering hostility: every few seconds a piece near enemy lines turns,
+	# rattles its weapon at the closest foe, and settles back.
+	var war_timer := Timer.new()
+	war_timer.wait_time = 5.0
+	war_timer.timeout.connect(_war_ambience)
+	add_child(war_timer)
+	war_timer.start()
 
 	# The Game autoload may have resumed a finished or AI-to-move game.
 	await get_tree().process_frame
@@ -328,6 +339,7 @@ func _build_board() -> void:
 	add_child(_battle)
 	_battle.battle_focus.connect(_on_battle_focus)
 	_battle.battle_impact.connect(_on_battle_impact)
+	_battle.counter_blow.connect(_on_counter_blow)
 
 	_net = NetPlay.new()
 	_net.name = "NetPlay"
@@ -381,17 +393,7 @@ func _build_hud() -> void:
 	ls.shadow_offset = Vector2(0, 3)
 	_status_label.label_settings = ls
 	_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var top_col := VBoxContainer.new()
-	top_col.add_theme_constant_override("separation", 2)
-	top_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_child(top_col)
-	top_col.add_child(_status_label)
-	_score_label = Label.new()
-	_score_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_score_label.add_theme_font_size_override("font_size", 26)
-	_score_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.42, 0.9))
-	_score_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_col.add_child(_score_label)
+	top.add_child(_status_label)
 
 	# During play the battlefield stays clear: just the status line and one
 	# small Menu button. Every action lives in the pause-style sheet it opens
@@ -409,8 +411,58 @@ func _build_hud() -> void:
 	menu_btn.pressed.connect(_open_menu)
 	corner.add_child(menu_btn)
 
+	_build_points_panel(layer)
 	_build_menu_sheet(layer)
 	_build_online_panel(layer)
+
+
+## Right-edge points counter: captured material per army — running totals,
+## a compact list of what fell, and the leader's total lit gold.
+func _build_points_panel(layer: CanvasLayer) -> void:
+	var edge := MarginContainer.new()
+	edge.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+	edge.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	edge.grow_vertical = Control.GROW_DIRECTION_BOTH
+	edge.add_theme_constant_override("margin_right", 18)
+	edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(edge)
+
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.self_modulate = Color(1, 1, 1, 0.88)
+	edge.add_child(card)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(col)
+
+	var make_side := func(title: String) -> Array:
+		var t := Label.new()
+		t.text = title
+		t.theme_type_variation = "SectionLabel"
+		t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col.add_child(t)
+		var total := Label.new()
+		total.text = "0"
+		total.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		total.add_theme_font_size_override("font_size", 44)
+		col.add_child(total)
+		var list := Label.new()
+		list.text = ""
+		list.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		list.add_theme_font_size_override("font_size", 20)
+		list.add_theme_color_override("font_color", Color(0.68, 0.66, 0.74))
+		col.add_child(list)
+		return [total, list]
+
+	var w: Array = make_side.call("WHITE")
+	_pts_white_total = w[0]
+	_pts_white_list = w[1]
+	col.add_child(HSeparator.new())
+	var b: Array = make_side.call("BLACK")
+	_pts_black_total = b[0]
+	_pts_black_list = b[1]
 
 
 ## The pause sheet: dim scrim (tap outside to resume) + a glass card with the
@@ -1078,7 +1130,13 @@ func _perform_move(move: ChessMove) -> void:
 				_fx.power_mark(mark_pos, Color(1.0, 0.60, 0.25))
 			ChessTypes.Piece.KNIGHT:
 				_fx.charge_wake(mover.position, mark_pos)
+		Audio.start_drums()
+		if _arena != null:
+			_arena.set_battle_mode(true)
 		await _battle.play_capture(mover, captured, mover.piece_type, captured.piece_type)
+		Audio.stop_drums()
+		if _arena != null:
+			_arena.set_battle_mode(false)
 		_pieces.erase(move.captured_square)
 		captured.queue_free()
 		_fx.dust_puff(_board.board_to_world(move.to))
@@ -1113,6 +1171,36 @@ func _perform_move(move: ChessMove) -> void:
 
 	Game.apply(move)
 	_board.set_last_move(move.from, move.to)
+
+
+## Ambient saber-rattling: one random piece with an enemy in reach squares up
+## and flourishes. Pure theatre — never during battles, menus, or endgames.
+func _war_ambience() -> void:
+	if _busy or _game_over or _menu_sheet.visible or _settings_panel.is_open():
+		return
+	var candidates: Array = _pieces.values().filter(func(x): return is_instance_valid(x))
+	if candidates.size() < 3:
+		return
+	var piece: Piece3D = candidates[randi() % candidates.size()]
+	var nearest: Piece3D = null
+	var best := 99.0
+	for other in candidates:
+		if other == piece or (other as Piece3D).piece_color == piece.piece_color:
+			continue
+		var d: float = piece.global_position.distance_to((other as Node3D).global_position)
+		if d < best:
+			best = d
+			nearest = other
+	if nearest == null or best > 2.4:
+		return # no enemy close enough to menace
+	piece.face_toward(nearest.global_position)
+	piece.play_anim("select")
+	var t := piece.create_tween()
+	t.tween_interval(0.9)
+	t.tween_callback(func() -> void:
+		if is_instance_valid(piece) and not _busy:
+			piece.play_anim("idle")
+			piece.face_home())
 
 
 ## Brief victory pose after a won battle (reuses the salute-style select clip),
@@ -1303,16 +1391,26 @@ func _apply_graphics() -> void:
 	if _env == null:
 		return
 	var q: int = Settings.graphics_quality
+	var desktop := not OS.has_feature("mobile")
 	_env.glow_enabled = Settings.bloom_enabled
 	_env.fog_enabled = Settings.fog_enabled
 	_env.ssao_enabled = q >= 1
 	_env.ssr_enabled = q >= 2
 	_env.volumetric_fog_enabled = Settings.fog_enabled and q >= 2
 	_cam_attrs.dof_blur_far_enabled = q >= 2
+	# Ultra: real-time global illumination — torchlight and the magenta sky
+	# genuinely bounce off the marble and armor (Forward+ only; ignored on
+	# phones/web, like the rest of the high-tier flags).
+	_env.sdfgi_enabled = q >= 3
+	_env.ssil_enabled = q >= 3
 	RenderingServer.directional_shadow_atlas_set_size(
 		[2048, 4096, 4096, 8192][clampi(q, 0, 3)], true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(
+		[RenderingServer.SHADOW_QUALITY_HARD, RenderingServer.SHADOW_QUALITY_SOFT_LOW,
+		RenderingServer.SHADOW_QUALITY_SOFT_HIGH, RenderingServer.SHADOW_QUALITY_SOFT_ULTRA][clampi(q, 0, 3)])
 	if _arena != null:
 		_arena.visible = Settings.arena_enabled
+		_arena.set_torch_shadows(desktop and q >= 2)
 
 
 func _apply_battle_speed() -> void:
@@ -1388,14 +1486,44 @@ const IMPACT_COLORS := {
 }
 
 
+## A parried counter-blow mid-exchange: steel ring, sparks, a shove of shake.
+func _on_counter_blow(impact_position: Vector3) -> void:
+	Audio.play_clash()
+	Haptics.pulse("select")
+	_fx.clash_spark(impact_position)
+
+
 func _on_battle_impact(impact_position: Vector3, attacker_type: int) -> void:
 	Haptics.pulse("impact")
 	Audio.play_impact(attacker_type)
+	# Kill-blow FOV punch: the lens itself flinches (motion-gated).
+	if not Settings.reduced_motion:
+		var punch := create_tween()
+		punch.tween_property(_camera, "fov", 42.5, 0.07) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+		punch.tween_property(_camera, "fov", 48.0, 0.30) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
 	# The hit frame: each attacker detonates its own signature (sparks, rings,
 	# dust, debris, flash, shake, hitstop tuned per piece) so no two matchups
 	# feel alike. This is the moment the whole battle sells.
 	var col: Color = IMPACT_COLORS.get(attacker_type, Color(1.0, 0.75, 0.35))
 	_fx.signature_impact(attacker_type, impact_position, col, _impact_debris_color)
+	# Physical crowd reaction: bystanders within reach of the blast flinch —
+	# a tiny startled hop that sells the impact's weight through the ranks.
+	if not Settings.reduced_motion:
+		for bys in _pieces.values():
+			if not is_instance_valid(bys):
+				continue
+			var d: float = bys.global_position.distance_to(impact_position)
+			if d < 0.45 or d > 1.9:
+				continue # the duelists themselves, or too far to care
+			var delay := (d - 0.45) * 0.05
+			var t := (bys as Node3D).create_tween()
+			t.tween_interval(maxf(delay, 0.001))
+			t.tween_property(bys, "position:y", 0.06 * (1.9 - d), 0.07) \
+				.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+			t.tween_property(bys, "position:y", 0.0, 0.16) \
+				.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE)
 	# Special powers, act II: the payoff. The queen calls lightning down, the
 	# golem splits the stone, the king's blade leaves a burning cross.
 	match attacker_type if Settings.powers_enabled else -1:
@@ -1507,23 +1635,54 @@ const PIECE_POINTS := {
 }
 
 
-## Material tally under the status line: who is ahead, and by how many points.
+const _START_COUNTS := {
+	ChessTypes.Piece.PAWN: 8, ChessTypes.Piece.KNIGHT: 2, ChessTypes.Piece.BISHOP: 2,
+	ChessTypes.Piece.ROOK: 2, ChessTypes.Piece.QUEEN: 1,
+}
+const _PT_LETTERS := {
+	ChessTypes.Piece.PAWN: "P", ChessTypes.Piece.KNIGHT: "N", ChessTypes.Piece.BISHOP: "B",
+	ChessTypes.Piece.ROOK: "R", ChessTypes.Piece.QUEEN: "Q",
+}
+
+
+## Refresh the right-edge points counter. A side's score is the value of enemy
+## material no longer on the board (promotion-safe: computed from live totals);
+## the leader's number lights up gold.
 func _update_score_label() -> void:
-	if _score_label == null:
+	if _pts_white_total == null:
 		return
-	var diff := 0
+	var on_board := {ChessTypes.PieceColor.WHITE: {}, ChessTypes.PieceColor.BLACK: {}}
+	var material := {ChessTypes.PieceColor.WHITE: 0, ChessTypes.PieceColor.BLACK: 0}
 	for f in 8:
 		for r in 8:
 			var sq := Vector2i(f, r)
 			var t: int = Game.board.piece_type_at(sq)
-			if PIECE_POINTS.has(t):
-				diff += PIECE_POINTS[t] * (1 if Game.board.piece_color_at(sq) == ChessTypes.PieceColor.WHITE else -1)
-	if diff == 0:
-		_score_label.text = ""
-	elif diff > 0:
-		_score_label.text = "White +%d" % diff
-	else:
-		_score_label.text = "Black +%d" % -diff
+			if not PIECE_POINTS.has(t):
+				continue
+			var c: int = Game.board.piece_color_at(sq)
+			on_board[c][t] = int(on_board[c].get(t, 0)) + 1
+			material[c] += PIECE_POINTS[t]
+
+	var lists := {}
+	for c in [ChessTypes.PieceColor.WHITE, ChessTypes.PieceColor.BLACK]:
+		var parts: Array[String] = []
+		for t in _START_COUNTS:
+			var fallen: int = maxi(_START_COUNTS[t] - int(on_board[c].get(t, 0)), 0)
+			if fallen > 0:
+				parts.append(_PT_LETTERS[t] + (str(fallen) if fallen > 1 else ""))
+		lists[c] = " ".join(parts)
+
+	var white_pts: int = 39 - material[ChessTypes.PieceColor.BLACK]
+	var black_pts: int = 39 - material[ChessTypes.PieceColor.WHITE]
+	_pts_white_total.text = str(maxi(white_pts, 0))
+	_pts_black_total.text = str(maxi(black_pts, 0))
+	# What WHITE has captured is BLACK's fallen material, and vice versa.
+	_pts_white_list.text = str(lists[ChessTypes.PieceColor.BLACK])
+	_pts_black_list.text = str(lists[ChessTypes.PieceColor.WHITE])
+	var gold := Color(1.0, 0.85, 0.42)
+	var plain := Color(0.94, 0.91, 0.83)
+	_pts_white_total.add_theme_color_override("font_color", gold if white_pts > black_pts else plain)
+	_pts_black_total.add_theme_color_override("font_color", gold if black_pts > white_pts else plain)
 
 
 func _update_turn_label() -> void:

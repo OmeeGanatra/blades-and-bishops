@@ -10,7 +10,7 @@ extends Node
 
 const SFX_NAMES := ["ui", "select", "move", "capture", "check", "checkmate",
 	"land", "whoosh", "impact_metal", "impact_stone", "impact_trample",
-	"impact_magic", "impact_arcane"]
+	"impact_magic", "impact_arcane", "clash", "battle_drums"]
 
 # Per-attacker impact foley; anything unmapped (or missing on disk) falls back
 # to the generic "capture" clang, so the battle is never silent.
@@ -29,6 +29,8 @@ var _warned_missing: Dictionary = {}    # name -> true, so we only log once each
 var _sfx_pool: Array[AudioStreamPlayer] = []
 var _next_pool_index: int = 0
 var _music_player: AudioStreamPlayer
+var _drums_player: AudioStreamPlayer
+var _drums_tween: Tween
 
 
 func _ready() -> void:
@@ -41,6 +43,10 @@ func _ready() -> void:
 	_music_player = AudioStreamPlayer.new()
 	_music_player.bus = _bus_or_master("Music")
 	add_child(_music_player)
+
+	_drums_player = AudioStreamPlayer.new()
+	_drums_player.bus = _bus_or_master("SFX")
+	add_child(_drums_player)
 
 	_preload_sfx()
 	_load_music()
@@ -90,6 +96,37 @@ func play_check() -> void: play_sfx("check")
 func play_checkmate() -> void: play_sfx("checkmate")
 func play_land() -> void: play_sfx("land")
 func play_whoosh() -> void: play_sfx("whoosh")
+func play_clash() -> void: play_sfx("clash")
+
+
+## War drums under a battle: fade the loop in on start, out on stop.
+func start_drums() -> void:
+	if Settings and not Settings.sfx_enabled:
+		return
+	var stream: AudioStream = _sfx_streams.get("battle_drums", null)
+	if stream == null:
+		return
+	if stream is AudioStreamWAV:
+		(stream as AudioStreamWAV).loop_mode = AudioStreamWAV.LOOP_FORWARD
+	if _drums_tween != null and _drums_tween.is_valid():
+		_drums_tween.kill()
+	_drums_player.stream = stream
+	_drums_player.volume_db = -30.0
+	if not _drums_player.playing:
+		_drums_player.play()
+	_drums_tween = create_tween()
+	_drums_tween.tween_property(_drums_player, "volume_db",
+		_sfx_volume_db() - 7.0, 0.5)
+
+
+func stop_drums() -> void:
+	if not _drums_player.playing:
+		return
+	if _drums_tween != null and _drums_tween.is_valid():
+		_drums_tween.kill()
+	_drums_tween = create_tween()
+	_drums_tween.tween_property(_drums_player, "volume_db", -34.0, 0.7)
+	_drums_tween.tween_callback(_drums_player.stop)
 
 
 ## The attacker-appropriate impact voice for the battle's hit frame.

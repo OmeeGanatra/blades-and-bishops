@@ -138,6 +138,9 @@ func _marble_material(base: Color, vein: Color, roughness: float, metallic: floa
 	mat.roughness = roughness
 	mat.metallic = metallic
 	mat.metallic_specular = 0.6
+	mat.clearcoat_enabled = true
+	mat.clearcoat = 0.5
+	mat.clearcoat_roughness = 0.22
 	var nn := FastNoiseLite.new()
 	nn.seed = seed_val + 7
 	nn.frequency = 0.02

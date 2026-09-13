@@ -27,6 +27,7 @@ var _spark_mesh: BoxMesh
 var _debris_mesh: BoxMesh
 var _dust_mesh: SphereMesh
 var _fade_ramp: GradientTexture1D
+var _shard_phys: PhysicsMaterial
 
 
 func _ready() -> void:
@@ -45,6 +46,18 @@ func _ready() -> void:
 	grad.set_color(1, Color(1, 1, 1, 0))
 	_fade_ramp = GradientTexture1D.new()
 	_fade_ramp.gradient = grad
+	# Debris is REAL physics: shards need a floor to clatter onto. An infinite
+	# plane at the board's play surface, on its own collision layer.
+	_shard_phys = PhysicsMaterial.new()
+	_shard_phys.bounce = 0.34
+	_shard_phys.friction = 0.75
+	var ground := StaticBody3D.new()
+	ground.collision_layer = 1 << 19
+	ground.collision_mask = 0
+	var gshape := CollisionShape3D.new()
+	gshape.shape = WorldBoundaryShape3D.new()
+	ground.add_child(gshape)
+	add_child(ground)
 
 
 func setup(camera: Camera3D) -> void:
@@ -106,6 +119,15 @@ func impact_burst(pos: Vector3, color: Color = Color(1.0, 0.75, 0.35)) -> void:
 		Vector3.UP, 130.0, 3.2, 5.6, Vector3(0, -9.0, 0), 0.5, 1.0, 3.0)
 	_spawn_shockwave(pos + Vector3(0, 0.1, 0), color)
 	_spawn_flash(pos + Vector3(0, 0.8, 0), color)
+
+
+## Light steel-on-steel spray for a parried counter-blow — loud enough to
+## feel, clearly smaller than a kill.
+func clash_spark(pos: Vector3) -> void:
+	_spawn_burst(pos + Vector3(0, 0.55, 0), _spark_mesh, Color(0.92, 0.94, 1.0), 10, 0.3,
+		Vector3.UP, 150.0, 2.2, 3.8, Vector3(0, -8.0, 0), 0.35, 0.7, 3.2)
+	_spawn_flash(pos + Vector3(0, 0.7, 0), Color(0.9, 0.92, 1.0), 3.0, 0.14)
+	shake(0.16)
 
 
 ## Per-attacker impact signature — the whole hit package (sparks, rings, dust,
@@ -172,10 +194,45 @@ func signature_impact(attacker_type: int, pos: Vector3, color: Color, debris_col
 			hitstop(0.07)
 
 
-## Chunks of the dying piece blasting away as it is destroyed.
+## Chunks of the dying piece blasting away — REAL RigidBody3D shards that
+## bounce and tumble on the marble before fading out, plus one flung
+## weapon-length sliver of steel. Mobile-safe: eight short-lived bodies.
 func debris_burst(pos: Vector3, color: Color) -> void:
-	_spawn_burst(pos + Vector3(0, 0.5, 0), _debris_mesh, color, 14, 0.85,
-		Vector3.UP, 65.0, 2.4, 4.6, Vector3(0, -14.0, 0), 0.55, 1.15, 0.6)
+	for i in 8:
+		var long := i == 0 # the flung blade
+		var shard := RigidBody3D.new()
+		shard.collision_layer = 1 << 19
+		shard.collision_mask = 1 << 19
+		shard.physics_material_override = _shard_phys
+		shard.gravity_scale = 1.6
+		var size := Vector3(0.05, 0.05, 0.46) if long 			else Vector3.ONE * randf_range(0.06, 0.13)
+		var cs := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = size
+		cs.shape = box
+		shard.add_child(cs)
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = size
+		mi.mesh = bm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(0.72, 0.75, 0.80) if long else color
+		mat.metallic = 0.9 if long else 0.1
+		mat.roughness = 0.3 if long else 0.7
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mi.material_override = mat
+		shard.add_child(mi)
+		shard.position = pos + Vector3(randf_range(-0.12, 0.12), 0.5 + randf() * 0.3,
+			randf_range(-0.12, 0.12))
+		add_child(shard)
+		var dir := Vector3(randf_range(-1, 1), randf_range(0.9, 1.9), randf_range(-1, 1))
+		shard.linear_velocity = dir.normalized() * randf_range(2.2, 4.4)
+		shard.angular_velocity = Vector3(randf_range(-14, 14), randf_range(-14, 14),
+			randf_range(-14, 14))
+		# Rest a beat where it fell, then fade and vanish.
+		var t := shard.create_tween()
+		t.tween_property(mat, "albedo_color:a", 0.0, 0.6).set_delay(randf_range(1.5, 2.1))
+		t.tween_callback(shard.queue_free)
 
 
 ## Soft dust puff for landings (piece hops, knight jumps, toppled kings).
