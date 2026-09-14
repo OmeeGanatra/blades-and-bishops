@@ -370,6 +370,61 @@ def sfx_battle_drums():
     return saturate(mix(out, pulse, sub), 1.25)
 
 
+def note(freq, dur, amp=1.0, bright=0.5):
+    # A small brass-ish voice: fundamental + harmonics, chorus detune, snap attack.
+    n = n_of(dur)
+    layers = [
+        env(sine(freq, n, amp), decay(n, dur * 0.9)),
+        env(sine(freq * 1.003, n, amp * 0.5), decay(n, dur * 0.9)),
+        env(sine(freq * 2.0, n, amp * 0.45 * bright), decay(n, dur * 0.6)),
+        env(sine(freq * 3.0, n, amp * 0.2 * bright), decay(n, dur * 0.45)),
+    ]
+    return env(mix(*layers), attack(n, 6))
+
+
+def sfx_victory():
+    # Da-da-da-DAA: a rising fanfare over a timpani roll, capped with shimmer.
+    n_total = n_of(1.9)
+    out = [0.0] * n_total
+    seq = [(0.00, 523.25, 0.16, 0.8), (0.18, 659.25, 0.16, 0.85),
+           (0.36, 783.99, 0.16, 0.9), (0.54, 1046.5, 1.05, 1.0)]
+    for (t, f, d, a) in seq:
+        hit = note(f, d, a, 0.7)
+        start = int(t * SR)
+        for i, v in enumerate(hit):
+            if start + i < n_total:
+                out[start + i] += v
+    # Harmony under the held note + timpani + sparkle.
+    held = note(523.25, 1.05, 0.5, 0.4) + []
+    for i, v in enumerate(held):
+        j = int(0.54 * SR) + i
+        if j < n_total:
+            out[j] += v
+    out = mix(out,
+        delay_into(thump(90, 55, 0.4, 1.0), 540, 1.0, n_total),
+        delay_into(env(highpass(noise(n_of(0.9), 0.25, 91), 3000), decay(n_of(0.9), 0.3)),
+                   620, 1.0, n_total))
+    return roomify(saturate(out, 1.2), 0.22)
+
+
+def sfx_defeat():
+    # A slow minor descent under a dark sub — the long walk off the field.
+    n_total = n_of(1.88)
+    out = [0.0] * n_total
+    seq = [(0.00, 220.0, 0.4, 0.8), (0.38, 196.0, 0.4, 0.75),
+           (0.76, 174.6, 0.4, 0.7), (1.14, 164.8, 0.72, 0.85)]
+    for (t, f, d, a) in seq:
+        hit = note(f, d, a, 0.25)
+        start = int(t * SR)
+        for i, v in enumerate(hit):
+            if start + i < n_total:
+                out[start + i] += v
+    out = mix(out,
+        env(sine(55, n_total, 0.3), decay(n_total, 0.9)),
+        delay_into(thump(70, 40, 0.5, 0.7), 1140, 1.0, n_total))
+    return roomify(saturate(out, 1.15), 0.24)
+
+
 def sfx_check():
     # A warning, not a wound: tense dissonant swell with a heartbeat under it.
     n = n_of(0.55)
@@ -405,6 +460,8 @@ def main():
     write("impact_arcane", sfx_impact_arcane())
     write("clash", sfx_clash())
     write("battle_drums", sfx_battle_drums())
+    write("victory", sfx_victory())
+    write("defeat", sfx_defeat())
     write("check", sfx_check())
     write("checkmate", sfx_checkmate())
     print("=== audio foley set complete ===")

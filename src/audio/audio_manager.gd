@@ -10,7 +10,7 @@ extends Node
 
 const SFX_NAMES := ["ui", "select", "move", "capture", "check", "checkmate",
 	"land", "whoosh", "impact_metal", "impact_stone", "impact_trample",
-	"impact_magic", "impact_arcane", "clash", "battle_drums"]
+	"impact_magic", "impact_arcane", "clash", "battle_drums", "victory", "defeat"]
 
 # Per-attacker impact foley; anything unmapped (or missing on disk) falls back
 # to the generic "capture" clang, so the battle is never silent.
@@ -97,6 +97,8 @@ func play_checkmate() -> void: play_sfx("checkmate")
 func play_land() -> void: play_sfx("land")
 func play_whoosh() -> void: play_sfx("whoosh")
 func play_clash() -> void: play_sfx("clash")
+func play_victory() -> void: play_sfx("victory")
+func play_defeat() -> void: play_sfx("defeat")
 
 
 ## War drums under a battle: fade the loop in on start, out on stop.

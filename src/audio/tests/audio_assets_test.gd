@@ -59,7 +59,10 @@ func _wav_info(os_path: String) -> Dictionary:
 
 func _initialize() -> void:
 	# Mirrors AudioManager.SFX_NAMES — the cues main.gd actually fires.
-	for n in ["ui", "select", "move", "capture", "check", "checkmate"]:
+	for n in ["ui", "select", "move", "capture", "check", "checkmate",
+			"land", "whoosh", "impact_metal", "impact_stone", "impact_trample",
+			"impact_magic", "impact_arcane", "clash", "battle_drums",
+			"victory", "defeat"]:
 		var path := "res://assets/audio/%s.wav" % n
 		if not ResourceLoader.exists(path):
 			_check(false, "%s.wav exists" % n)

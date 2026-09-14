@@ -2076,30 +2076,104 @@ func _on_check(side_in_check: int) -> void:
 	_status_label.text = "%s — Check!" % who
 
 
+## True when the LOCAL player won (vs AI and online know your side); null
+## perspective (local 2P) counts as a win — someone at this screen did it.
+func _local_player_won(winner_color: int) -> bool:
+	if Game.net_mode:
+		return winner_color == _net_color
+	if Game.vs_ai:
+		return winner_color != Game.ai_color
+	return true
+
+
+## The full curtain call: fanfare or lament, fireworks and confetti for a win,
+## the victors' wave, the beaten army kneeling, and a slow celebratory orbit.
+func _celebrate(winner_color: int) -> void:
+	var won := _local_player_won(winner_color)
+	var snd := get_tree().create_timer(0.55)
+	snd.timeout.connect(func() -> void:
+		if won:
+			Audio.play_victory()
+		else:
+			Audio.play_defeat())
+	# The armies take their bows either way.
+	var wave_i := 0
+	for pc in _pieces.values():
+		if not is_instance_valid(pc):
+			continue
+		var piece := pc as Piece3D
+		var t := piece.create_tween()
+		t.tween_interval(0.4 + 0.12 * wave_i)
+		if piece.piece_color == winner_color:
+			t.tween_callback(func() -> void:
+				if is_instance_valid(piece):
+					piece.play_anim("select")
+					var hop := piece.create_tween()
+					hop.tween_property(piece, "position:y", 0.22, 0.16) \
+						.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+					hop.tween_property(piece, "position:y", 0.0, 0.3) \
+						.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE))
+		else:
+			t.tween_callback(func() -> void:
+				if is_instance_valid(piece):
+					piece.play_anim("brace"))
+		wave_i += 1
+	if not won:
+		return
+	# Fireworks + confetti for the local victory (and hot-seat wins).
+	for i in 6:
+		var ft := get_tree().create_timer(0.5 + 0.55 * i)
+		ft.timeout.connect(func() -> void:
+			var elem_col: Color = BattleFX.ELEMENT_COLORS.values()[randi() % 6]
+			_fx.firework(Vector3(randf_range(-3.2, 3.2), 0.4, randf_range(-3.2, 3.2)), elem_col))
+	var ct := get_tree().create_timer(1.2)
+	ct.timeout.connect(func() -> void: _fx.confetti(Vector3.ZERO))
+	# A slow proud orbit around the field.
+	if not Settings.reduced_motion:
+		var orb := create_tween()
+		orb.tween_method(func(v: float) -> void:
+			_orbit_yaw = v
+			_apply_camera(),
+			_orbit_yaw, _orbit_yaw + TAU * 0.2, 5.0) \
+			.set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_SINE)
+
+
+## Decisive endings celebrate first; the result panel joins once the
+## fireworks have had their moment. A rematch/new game cancels the reveal.
+func _show_result_later(title: String, msg: String, delay: float = 4.6) -> void:
+	get_tree().create_timer(delay).timeout.connect(func() -> void:
+		if _game_over:
+			_overlay.show_result(title, msg))
+
+
 func _on_game_over(result: String) -> void:
 	_game_over = true
 	_clear_selection()
 	match result:
 		"white":
 			_status_label.text = "Checkmate — White wins!"
-			_overlay.show_result("Checkmate", "White wins")
+			_show_result_later("Checkmate", "White wins")
 			Audio.play_checkmate()
 			_topple_king(ChessTypes.PieceColor.BLACK)
+			_celebrate(ChessTypes.PieceColor.WHITE)
 		"black":
 			_status_label.text = "Checkmate — Black wins!"
-			_overlay.show_result("Checkmate", "Black wins")
+			_show_result_later("Checkmate", "Black wins")
 			Audio.play_checkmate()
 			_topple_king(ChessTypes.PieceColor.WHITE)
+			_celebrate(ChessTypes.PieceColor.BLACK)
 		"white_time":
 			_status_label.text = "Flag falls — White wins on time!"
-			_overlay.show_result("Time!", "White wins on time")
+			_show_result_later("Time!", "White wins on time")
 			Audio.play_checkmate()
 			_topple_king(ChessTypes.PieceColor.BLACK)
+			_celebrate(ChessTypes.PieceColor.WHITE)
 		"black_time":
 			_status_label.text = "Flag falls — Black wins on time!"
-			_overlay.show_result("Time!", "Black wins on time")
+			_show_result_later("Time!", "Black wins on time")
 			Audio.play_checkmate()
 			_topple_king(ChessTypes.PieceColor.WHITE)
+			_celebrate(ChessTypes.PieceColor.BLACK)
 		_:
 			_status_label.text = "Draw"
 			_overlay.show_result("Draw", "It's a stalemate")

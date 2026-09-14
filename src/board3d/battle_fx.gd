@@ -254,6 +254,46 @@ func dissolve(victim: Node3D, base: Color, edge: Color, duration: float = 1.3) -
 		0.0, 1.0, duration).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
 
 
+## One celebration firework: a streak climbs from `base`, pops into a
+## spherical burst of colored stars with a flash. Used by the victory show.
+func firework(base: Vector3, color: Color) -> void:
+	var streak := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.05, 0.5, 0.05)
+	streak.mesh = bm
+	streak.material_override = _emissive(color, 3.0)
+	streak.position = base
+	add_child(streak)
+	var apex := base + Vector3(randf_range(-0.6, 0.6), randf_range(2.6, 4.0), randf_range(-0.6, 0.6))
+	var t := streak.create_tween()
+	t.tween_property(streak, "position", apex, randf_range(0.5, 0.7)) \
+		.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	t.tween_callback(func() -> void:
+		streak.queue_free()
+		_spawn_burst(apex, _spark_mesh, color, 52, 1.25,
+			Vector3.UP, 180.0, 2.8, 4.6, Vector3(0, -3.0, 0), 0.45, 1.0, 5.0)
+		_spawn_burst(apex, _spark_mesh, Color(1.0, 0.95, 0.8), 20, 0.9,
+			Vector3.UP, 180.0, 1.2, 2.2, Vector3(0, -2.4, 0), 0.3, 0.6, 6.0)
+		_spawn_flash(apex, color, 9.0, 0.5)
+		var lamp := OmniLight3D.new()
+		lamp.light_color = color
+		lamp.light_energy = 5.0
+		lamp.omni_range = 9.0
+		lamp.position = apex
+		add_child(lamp)
+		var lt := lamp.create_tween()
+		lt.tween_property(lamp, "light_energy", 0.0, 0.55)
+		lt.tween_callback(lamp.queue_free))
+
+
+## Confetti rain over the battlefield: slow, fluttering, multicolored.
+func confetti(pos: Vector3) -> void:
+	for col in [Color(1.0, 0.75, 0.3), Color(0.5, 0.85, 1.0), Color(1.0, 0.5, 0.7)]:
+		_spawn_burst(pos + Vector3(randf_range(-1.5, 1.5), 4.2, randf_range(-1.5, 1.5)),
+			_spark_mesh, col, 16, 2.4,
+			Vector3.DOWN, 60.0, 0.3, 0.9, Vector3(0.4, -1.1, 0.2), 0.5, 1.0, 1.6)
+
+
 ## Light steel-on-steel spray for a parried counter-blow — loud enough to
 ## feel, clearly smaller than a kill.
 func clash_spark(pos: Vector3) -> void:
