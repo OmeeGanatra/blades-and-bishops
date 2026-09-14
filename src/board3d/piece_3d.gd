@@ -96,6 +96,7 @@ func _rebuild() -> void:
 			var model: Node = (packed as PackedScene).instantiate()
 			add_child(model)
 			_face_enemy(model)
+			_upgrade_materials(model)
 			_anim_player = _find_animation_player(model)
 			play_anim("idle")
 			_make_value_badge()
@@ -109,6 +110,21 @@ func _rebuild() -> void:
 	add_child(body)
 	_face_enemy(body)
 	_make_value_badge()
+
+
+## Swap every named wardrobe surface ("bb_*", see gen_models) for its
+## baked-PBR twin from MaterialLibrary — instance-level overrides, so the
+## shared imported meshes stay untouched.
+func _upgrade_materials(root: Node) -> void:
+	for child in root.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for surf in mi.mesh.get_surface_count():
+			var m: Material = mi.mesh.surface_get_material(surf)
+			if m is StandardMaterial3D and (m as StandardMaterial3D).resource_name.begins_with("bb_"):
+				mi.set_surface_override_material(surf,
+					MaterialLibrary.piece_detail(m as StandardMaterial3D))
 
 
 ## Turn the body to face the enemy home rank. Art authors one neutral pose facing

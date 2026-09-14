@@ -143,6 +143,13 @@ func _build_wardrobe(is_white: bool) -> void:
 	_ember.emission_enabled = true
 	_ember.emission = Color(1.0, 0.35, 0.10)
 	_ember.emission_energy_multiplier = 2.0
+	# Names survive the GLB round-trip; Piece3D matches on them to attach the
+	# baked micro-surface maps (see MaterialLibrary). Keep these stable.
+	_armor.resource_name = "bb_armor"
+	_cloth.resource_name = "bb_cloth"
+	_leather.resource_name = "bb_leather"
+	_trim.resource_name = "bb_trim"
+	_steel.resource_name = "bb_steel"
 	if is_white:
 		_skin = _mat(Color(0.85, 0.70, 0.60), 0.0, 0.55)
 		_skin.subsurf_scatter_enabled = true

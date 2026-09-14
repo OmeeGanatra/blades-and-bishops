@@ -49,6 +49,23 @@ func _mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3
 ## pattern flows continuously across floor, steps and columns.
 func _stone_mat(base: Color, lite: Color, metallic: float, roughness: float,
 		seed_val: int, uv_scale: float) -> StandardMaterial3D:
+	if ResourceLoader.exists("res://assets/textures/stone_a.png"):
+		# Baked weathered granite (tools/gen_textures.gd): pits, crack web,
+		# height-derived normals. Tinted per call; world triplanar as before.
+		var bm := StandardMaterial3D.new()
+		var tint := base.lerp(lite, 0.5) * 2.1
+		bm.albedo_color = Color(minf(tint.r, 1.0), minf(tint.g, 1.0), minf(tint.b, 1.0))
+		bm.albedo_texture = load("res://assets/textures/stone_a.png")
+		bm.normal_enabled = true
+		bm.normal_texture = load("res://assets/textures/stone_n.png")
+		bm.normal_scale = 1.0
+		bm.roughness = minf(roughness * 1.2, 1.0)
+		bm.roughness_texture = load("res://assets/textures/stone_r.png")
+		bm.metallic = metallic
+		bm.uv1_triplanar = true
+		bm.uv1_world_triplanar = true
+		bm.uv1_scale = Vector3.ONE * (uv_scale * 2.4)
+		return bm
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color.WHITE
 	var n := FastNoiseLite.new()

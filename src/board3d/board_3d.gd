@@ -100,13 +100,43 @@ func _build_shared_resources() -> void:
 	# noise becomes veining, a second noise becomes a subtle surface normal
 	# map, and world-space triplanar mapping means every tile shows a unique
 	# slice of the slab instead of 64 copies of one pattern.
-	_mat_light = _marble_material(Color(0.87, 0.89, 0.93), Color(0.55, 0.58, 0.66),
-		0.22, 0.08, 3)
-	_mat_dark = _marble_material(Color(0.045, 0.047, 0.07), Color(0.17, 0.17, 0.23),
-		0.15, 0.32, 9)
+	if ResourceLoader.exists("res://assets/textures/marble_white_a.png"):
+		# Baked sim-grade slabs (tools/gen_textures.gd): real vein albedo,
+		# height-derived normals, per-vein roughness. World triplanar, so the
+		# vein web flows continuously across all 64 tiles.
+		_mat_light = _baked_slab("marble_white", 0.5, 0.7, 0.08, 0.6)
+		_mat_dark = _baked_slab("marble_black", 0.5, 0.7, 0.32, 0.6)
+	else:
+		_mat_light = _marble_material(Color(0.87, 0.89, 0.93), Color(0.55, 0.58, 0.66),
+			0.22, 0.08, 3)
+		_mat_dark = _marble_material(Color(0.045, 0.047, 0.07), Color(0.17, 0.17, 0.23),
+			0.15, 0.32, 9)
 	# One shared inset-top slab mesh for every tile.
 	_tile_mesh = BoxMesh.new()
 	_tile_mesh.size = Vector3(TILE * TILE_INSET, TILE_THICKNESS, TILE * TILE_INSET)
+
+
+## Full baked PBR slab from tools/gen_textures.gd (albedo + normal + rough),
+## world-triplanar so large surfaces never show tile repeats up close.
+func _baked_slab(prefix: String, uv_scale: float, normal_scale: float,
+		metallic: float, coat: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color.WHITE
+	mat.albedo_texture = load("res://assets/textures/%s_a.png" % prefix)
+	mat.normal_enabled = true
+	mat.normal_texture = load("res://assets/textures/%s_n.png" % prefix)
+	mat.normal_scale = normal_scale
+	mat.roughness = 1.0
+	mat.roughness_texture = load("res://assets/textures/%s_r.png" % prefix)
+	mat.metallic = metallic
+	mat.metallic_specular = 0.6
+	mat.clearcoat_enabled = coat > 0.0
+	mat.clearcoat = coat
+	mat.clearcoat_roughness = 0.18
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3.ONE * uv_scale
+	return mat
 
 
 ## Veined marble: ridged-noise albedo (veins live only on the ridge peaks of
@@ -192,7 +222,9 @@ func _build_tiles() -> void:
 func _build_frame() -> void:
 	# A refined raised rim in grained dark slate, with a chamfer catching the sky.
 	# Built as four bars around the field so the centre stays open for tiles.
-	var mat := _marble_material(FRAME_ALBEDO, Color(0.15, 0.16, 0.21), 0.30, 0.25, 5, 0.32)
+	var mat := _baked_slab("wood", 0.8, 1.0, 0.05, 0.5) \
+		if ResourceLoader.exists("res://assets/textures/wood_a.png") \
+		else _marble_material(FRAME_ALBEDO, Color(0.15, 0.16, 0.21), 0.30, 0.25, 5, 0.32)
 
 	var half := TILE * 4.0            # half the 8x8 field extent
 	var outer := half + FRAME_WIDTH   # outer edge of the rim
