@@ -22,6 +22,10 @@ var difficulty: int = 3 # 0..3 -> time/depth caps in ChessAI; 3 == hardest
 var battle_speed: int = 0 # 0 = Full, 1 = Fast, 2 = Instant (capture animations)
 var coach_mode: bool = false # when on, the AI reviews each of your moves
 var net_mode: bool = false # online duel in progress: no autosave, no AI, no undo
+## Minutes per side: 0 = casual (no clocks), else 1 (bullet), 3 (blitz), 10 (rapid).
+## Applied to the clocks on the next new game; main.gd owns the ticking.
+var time_control: int = 0
+var clock_ms: Dictionary = {ChessTypes.PieceColor.WHITE: 0, ChessTypes.PieceColor.BLACK: 0}
 
 # --- State ---
 var board: ChessBoard
@@ -42,8 +46,21 @@ func _ready() -> void:
 func start_new_game() -> void:
 	board = ChessBoard.new_standard()
 	move_history.clear()
+	reset_clocks()
 	_autosave()
 	turn_changed.emit(board.side_to_move())
+
+
+func reset_clocks() -> void:
+	var ms := time_control * 60 * 1000
+	clock_ms[ChessTypes.PieceColor.WHITE] = ms
+	clock_ms[ChessTypes.PieceColor.BLACK] = ms
+
+
+## A flag fell: `loser` ran out of time; the opponent wins on time.
+func flag_fell(loser: int) -> void:
+	var winner_white := loser == ChessTypes.PieceColor.BLACK
+	game_over.emit("white_time" if winner_white else "black_time")
 
 
 func side_to_move() -> int:
@@ -170,6 +187,9 @@ func _meta() -> Dictionary:
 		"ai_color": ai_color,
 		"battle_speed": battle_speed,
 		"coach_mode": coach_mode,
+		"time_control": time_control,
+		"clock_w": clock_ms[ChessTypes.PieceColor.WHITE],
+		"clock_b": clock_ms[ChessTypes.PieceColor.BLACK],
 		"fen": board.to_fen() if board else "",
 	}
 
@@ -192,6 +212,9 @@ func load_from_uci(history: PackedStringArray, meta: Dictionary) -> void:
 	ai_color = int(meta.get("ai_color", ai_color))
 	battle_speed = int(meta.get("battle_speed", battle_speed))
 	coach_mode = bool(meta.get("coach_mode", coach_mode))
+	time_control = int(meta.get("time_control", time_control))
+	clock_ms[ChessTypes.PieceColor.WHITE] = int(meta.get("clock_w", time_control * 60000))
+	clock_ms[ChessTypes.PieceColor.BLACK] = int(meta.get("clock_b", time_control * 60000))
 	turn_changed.emit(board.side_to_move())
 
 

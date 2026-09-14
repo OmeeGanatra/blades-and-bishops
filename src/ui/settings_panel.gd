@@ -33,6 +33,9 @@ var _colorblind_check: CheckButton
 var _reduced_motion_check: CheckButton
 
 var _values_check: CheckButton
+var _confirm_check: CheckButton
+var _time_opt: OptionButton
+var _mood_opt: OptionButton
 var _quality_opt: OptionButton
 var _bloom_check: CheckButton
 var _fog_check: CheckButton
@@ -195,6 +198,21 @@ func _build_game_section(col: VBoxContainer) -> void:
 	r5.add_child(_values_check)
 	col.add_child(r5)
 
+	var r6 := _row("Confirm moves")
+	_confirm_check = _make_check_button()
+	_confirm_check.toggled.connect(_on_confirm_toggled)
+	r6.add_child(_confirm_check)
+	col.add_child(r6)
+
+	var r7 := _row("Time control")
+	_time_opt = OptionButton.new()
+	_touch(_time_opt, 230)
+	for label in ["Casual", "Bullet 1m", "Blitz 3m", "Rapid 10m"]:
+		_time_opt.add_item(label)
+	_time_opt.item_selected.connect(_on_time_selected)
+	r7.add_child(_time_opt)
+	col.add_child(r7)
+
 
 func _build_graphics_section(col: VBoxContainer) -> void:
 	col.add_child(_section_label("GRAPHICS"))
@@ -219,6 +237,16 @@ func _build_graphics_section(col: VBoxContainer) -> void:
 	_fog_check.toggled.connect(_on_fog_toggled)
 	r3.add_child(_fog_check)
 	col.add_child(r3)
+
+	var r3b := _row("Arena mood")
+	_mood_opt = OptionButton.new()
+	_touch(_mood_opt, 260)
+	for label in ["Midnight", "Rose Dawn", "Ember Dusk", "Deep Ocean", "Forest Twilight",
+			"Aurora", "Sakura", "Desert Night", "Misty Morn", "Starlit Void"]:
+		_mood_opt.add_item(label)
+	_mood_opt.item_selected.connect(_on_mood_selected)
+	r3b.add_child(_mood_opt)
+	col.add_child(r3b)
 
 	var r4 := _row("Arena scenery")
 	_arena_check = _make_check_button()
@@ -329,6 +357,9 @@ func _read_from_stores() -> void:
 	_music_slider.value = Settings.music_volume
 
 	_values_check.button_pressed = Settings.show_piece_values
+	_confirm_check.button_pressed = Settings.confirm_moves
+	_time_opt.selected = {0: 0, 1: 1, 3: 2, 10: 3}.get(Game.time_control, 0)
+	_mood_opt.selected = clampi(Settings.arena_mood, 0, 9)
 	_quality_opt.selected = clampi(Settings.graphics_quality, 0, 3)
 	_bloom_check.button_pressed = Settings.bloom_enabled
 	_fog_check.button_pressed = Settings.fog_enabled
@@ -476,4 +507,26 @@ func _on_values_toggled(pressed: bool) -> void:
 	if _populating:
 		return
 	Settings.show_piece_values = pressed
+	Settings.save()
+
+
+func _on_confirm_toggled(pressed: bool) -> void:
+	if _populating:
+		return
+	Settings.confirm_moves = pressed
+	Settings.save()
+
+
+func _on_time_selected(idx: int) -> void:
+	if _populating:
+		return
+	Game.time_control = [0, 1, 3, 10][clampi(idx, 0, 3)]
+	Game.reset_clocks()
+	Game.save_now()
+
+
+func _on_mood_selected(idx: int) -> void:
+	if _populating:
+		return
+	Settings.arena_mood = idx
 	Settings.save()

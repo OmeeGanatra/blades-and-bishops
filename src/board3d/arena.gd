@@ -13,6 +13,12 @@ const STONE := Color(0.11, 0.11, 0.145)
 
 # The four brazier lights; desktop quality tiers can turn their shadows on.
 var _torch_lights: Array[OmniLight3D] = []
+# Mood-tintable pieces of the world.
+var _flame_mats: Array[StandardMaterial3D] = []
+var _water_mat: ShaderMaterial = null
+var _moon_mat: StandardMaterial3D = null
+var _moon_mesh: MeshInstance3D = null
+var _cloud_mats: Array[StandardMaterial3D] = []
 # Per-torch flicker parameters so battle mode can restart them hotter.
 var _torch_flickers: Array[Dictionary] = []
 const DARK_STONE := Color(0.085, 0.085, 0.115)
@@ -23,9 +29,12 @@ func _ready() -> void:
 	_build_floor_and_dais()
 	_build_braziers()
 	_build_colonnade()
+	_build_mountains()
+	_build_clouds()
 	_build_moon()
 	_build_motes()
 	_build_probe()
+	_start_shooting_stars()
 
 
 func _mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -108,11 +117,15 @@ func _cyl(top: float, bottom: float, h: float, segs: int = 12) -> CylinderMesh:
 # --- ground -----------------------------------------------------------------
 
 func _build_floor_and_dais() -> void:
-	# A vast worn-stone floor, slightly reflective so the sky and torchlight
-	# live in it; the distance fog dissolves its edges into the night.
-	var floor_mat := _stone_mat(Color(0.085, 0.085, 0.115), Color(0.135, 0.135, 0.17),
-		0.25, 0.38, 21, 0.05)
-	_mesh(self, _box(Vector3(90, 0.4, 90)), floor_mat, Vector3(0, -1.3, 0))
+	# The arena is an island: a living sea surrounds the dais. Custom shader —
+	# scrolling noise waves perturb the normal, fresnel blends deep-to-shallow,
+	# and a sparkle term glints under the moon. Mood presets retint it live.
+	_water_mat = ShaderMaterial.new()
+	_water_mat.shader = _water_shader()
+	_water_mat.set_shader_parameter("deep_color", Color(0.03, 0.04, 0.10))
+	_water_mat.set_shader_parameter("shallow_color", Color(0.25, 0.15, 0.40))
+	_water_mat.set_shader_parameter("wave_amp", 1.0)
+	_mesh(self, _box(Vector3(90, 0.4, 90)), _water_mat, Vector3(0, -1.3, 0))
 
 	# Two stepped slabs lift the board into a shrine dais.
 	var slab := _stone_mat(STONE, Color(0.16, 0.16, 0.20), 0.2, 0.45, 22, 0.12)
@@ -148,6 +161,7 @@ func _build_brazier(base: Vector3) -> void:
 		base + Vector3(0, col_y + 2.1, 0))
 
 	# The fire: an emissive cone + core that breathe, and a flickering light.
+	# (flame material registered below so moods can retint the fire itself)
 	var flame_mat := StandardMaterial3D.new()
 	flame_mat.albedo_color = Color(FLAME.r, FLAME.g, FLAME.b, 0.9)
 	flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -159,6 +173,7 @@ func _build_brazier(base: Vector3) -> void:
 		base + Vector3(0, col_y + 2.4, 0))
 	var core := _mesh(self, _cyl(0.01, 0.09, 0.24, 8), flame_mat,
 		base + Vector3(0, col_y + 2.35, 0))
+	_flame_mats.append(flame_mat)
 
 	var light := OmniLight3D.new()
 	light.light_color = FLAME
@@ -224,18 +239,18 @@ func _build_colonnade() -> void:
 
 func _build_moon() -> void:
 	# A low blood-tinged moon hanging over the far colonnade; bloom gives the halo.
-	var moon_mat := StandardMaterial3D.new()
-	moon_mat.albedo_color = Color(0.95, 0.88, 0.78)
-	moon_mat.emission_enabled = true
-	moon_mat.emission = Color(0.95, 0.82, 0.65)
-	moon_mat.emission_energy_multiplier = 1.7
-	moon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_moon_mat = StandardMaterial3D.new()
+	_moon_mat.albedo_color = Color(0.95, 0.88, 0.78)
+	_moon_mat.emission_enabled = true
+	_moon_mat.emission = Color(0.95, 0.82, 0.65)
+	_moon_mat.emission_energy_multiplier = 1.7
+	_moon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	var sph := SphereMesh.new()
 	sph.radius = 2.8
 	sph.height = 5.6
 	sph.radial_segments = 24
 	sph.rings = 12
-	_mesh(self, sph, moon_mat, Vector3(-8.0, 11.0, -46.0))
+	_moon_mesh = _mesh(self, sph, _moon_mat, Vector3(-8.0, 11.0, -46.0))
 
 
 func _build_motes() -> void:
@@ -304,6 +319,160 @@ func set_battle_mode(active: bool) -> void:
 func set_torch_shadows(enabled: bool) -> void:
 	for l in _torch_lights:
 		l.shadow_enabled = enabled
+
+
+## A ring of jagged mountain silhouettes far out past the sea; the fog and
+## mood palette dissolve them into painterly backdrop.
+func _build_mountains() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 404
+	var mat := _mat(Color(0.05, 0.05, 0.09), 0.0, 0.95)
+	for i in 12:
+		var a := TAU * float(i) / 12.0 + rng.randf_range(-0.12, 0.12)
+		var r := rng.randf_range(48.0, 66.0)
+		var h := rng.randf_range(7.0, 16.0)
+		var peak := _mesh(self, _cyl(0.4, rng.randf_range(6.0, 11.0), h, 5), mat,
+			Vector3(cos(a) * r, h * 0.5 - 1.4, sin(a) * r))
+		peak.rotation.y = rng.randf() * TAU
+
+
+## Slow silk clouds drifting near the horizon (soft radial-gradient billboards).
+func _build_clouds() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+	grad.colors = PackedColorArray([Color(1, 1, 1, 0.5), Color(1, 1, 1, 0.22), Color(1, 1, 1, 0.0)])
+	var tex := GradientTexture2D.new()
+	tex.gradient = grad
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(0.5, 0.0)
+	tex.width = 256
+	tex.height = 128
+	for i in 5:
+		var m := StandardMaterial3D.new()
+		m.albedo_texture = tex
+		m.albedo_color = Color(0.75, 0.7, 0.85, 0.55)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+		_cloud_mats.append(m)
+		var quad := QuadMesh.new()
+		quad.size = Vector2(rng.randf_range(16.0, 26.0), rng.randf_range(4.0, 7.0))
+		var a := TAU * float(i) / 5.0 + rng.randf()
+		var r := rng.randf_range(38.0, 52.0)
+		var mi := _mesh(self, quad, m, Vector3(cos(a) * r, rng.randf_range(9.0, 15.0), sin(a) * r))
+		var drift := mi.create_tween()
+		drift.set_loops()
+		var d := rng.randf_range(6.0, 10.0)
+		var dur := rng.randf_range(40.0, 70.0)
+		drift.tween_property(mi, "position:x", mi.position.x + d, dur) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		drift.tween_property(mi, "position:x", mi.position.x - d, dur) \
+			.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+
+
+## The occasional meteor: a thin emissive streak across the upper sky.
+func _start_shooting_stars() -> void:
+	var timer := Timer.new()
+	timer.wait_time = 16.0
+	timer.timeout.connect(func() -> void:
+		timer.wait_time = randf_range(12.0, 28.0)
+		var streak := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(2.4, 0.03, 0.03)
+		streak.mesh = bm
+		var m := StandardMaterial3D.new()
+		m.emission_enabled = true
+		m.emission = Color(0.9, 0.92, 1.0)
+		m.emission_energy_multiplier = 3.0
+		m.albedo_color = Color(1, 1, 1, 0.9)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		streak.material_override = m
+		var a := randf() * TAU
+		var from := Vector3(cos(a) * 34.0, randf_range(16.0, 24.0), sin(a) * 34.0)
+		streak.position = from
+		streak.rotation.y = -a
+		streak.rotation.z = deg_to_rad(-18)
+		add_child(streak)
+		var t := streak.create_tween()
+		t.set_parallel(true)
+		t.tween_property(streak, "position", from + Vector3(cos(a + 1.8), -0.35, sin(a + 1.8)) * 9.0, 0.7)
+		t.tween_property(m, "albedo_color:a", 0.0, 0.7).set_ease(Tween.EASE_IN)
+		t.chain().tween_callback(streak.queue_free))
+	add_child(timer)
+	timer.start()
+
+
+## The mood system's hooks: retint fire, moon, clouds and sea live.
+func apply_mood(torch: Color, moon: Color, water_deep: Color, water_shallow: Color,
+		cloud: Color, wave_amp: float) -> void:
+	for l in _torch_lights:
+		l.light_color = torch
+	for fm in _flame_mats:
+		fm.albedo_color = Color(torch.r, torch.g, torch.b, 0.9)
+		fm.emission = torch
+	if _moon_mat != null:
+		_moon_mat.albedo_color = moon
+		_moon_mat.emission = moon * 0.9
+	if _water_mat != null:
+		_water_mat.set_shader_parameter("deep_color", water_deep)
+		_water_mat.set_shader_parameter("shallow_color", water_shallow)
+		_water_mat.set_shader_parameter("wave_amp", wave_amp)
+	for cm in _cloud_mats:
+		cm.albedo_color = Color(cloud.r, cloud.g, cloud.b, cm.albedo_color.a)
+
+
+static var _water_sh: Shader = null
+
+static func _water_shader() -> Shader:
+	if _water_sh == null:
+		_water_sh = Shader.new()
+		_water_sh.code = """
+shader_type spatial;
+uniform vec4 deep_color : source_color = vec4(0.03, 0.04, 0.10, 1.0);
+uniform vec4 shallow_color : source_color = vec4(0.25, 0.15, 0.40, 1.0);
+uniform float wave_amp = 1.0;
+varying vec3 wpos;
+float hash2(vec2 p) {
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x),
+		mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+}
+float waves(vec2 p, float t) {
+	return vnoise(p * 0.6 + vec2(t * 0.35, t * 0.22)) * 0.65
+		+ vnoise(p * 1.7 - vec2(t * 0.25, t * 0.4)) * 0.35;
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float t = TIME;
+	vec2 p = wpos.xz * 0.35;
+	float e = 0.08;
+	float w0 = waves(p, t);
+	float dx = waves(p + vec2(e, 0.0), t) - w0;
+	float dz = waves(p + vec2(0.0, e), t) - w0;
+	NORMAL_MAP = normalize(vec3(-dx * 2.2 * wave_amp, -dz * 2.2 * wave_amp, 1.0)) * 0.5 + 0.5;
+	NORMAL_MAP_DEPTH = 1.0;
+	float fr = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	vec3 col = mix(deep_color.rgb, shallow_color.rgb, clamp(fr * 0.85 + w0 * 0.25, 0.0, 1.0));
+	float sparkle = pow(vnoise(wpos.xz * 2.6 - vec2(t * 0.5, t * 0.3)), 14.0) * wave_amp;
+	ALBEDO = col;
+	EMISSION = shallow_color.rgb * sparkle * 1.6;
+	ROUGHNESS = 0.07;
+	METALLIC = 0.15;
+	SPECULAR = 0.65;
+}
+"""
+	return _water_sh
 
 
 func _build_probe() -> void:

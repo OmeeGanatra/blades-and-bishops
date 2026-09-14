@@ -36,14 +36,23 @@ var _env: Environment
 var _we: WorldEnvironment
 var _cam_attrs: CameraAttributesPractical
 var _arena: Arena
+var _sky_mat: ShaderMaterial
+var _sun: DirectionalLight3D
+var _fill: DirectionalLight3D
+var _rim: DirectionalLight3D
 # Debris tint for the piece currently being captured (set just before each
 # battle so _on_battle_impact can color the burst like the dying piece).
 var _impact_debris_color: Color = Color(0.9, 0.87, 0.8)
+var _impact_element: int = 0
+var _impact_victim: Piece3D = null
 var _picker: PromotionPicker
 var _overlay: GameOverlay
 
 # HUD.
 var _status_label: Label
+var _clock_panel: Control
+var _clock_white: Label
+var _clock_black: Label
 var _pts_white_total: Label
 var _pts_white_list: Label
 var _pts_black_total: Label
@@ -58,6 +67,11 @@ var _cam_dollied: bool = false
 var _orbit_yaw: float = 0.0
 var _pitch_off: float = 0.0
 var _zoom: float = 1.0
+var _pan: Vector3 = Vector3.ZERO   # orbit centre offset (free-look over the board)
+var _orbit_is_pan: bool = false    # current empty-drag gesture: pan vs orbit
+var _touches: Dictionary = {}      # active touch index -> position (pinch)
+var _pinch_dist: float = -1.0
+var _pinch_mid: Vector2 = Vector2.ZERO
 var _base_pitch: float = deg_to_rad(50.7)
 var _base_dist: float = 14.2
 var _orbiting: bool = false
@@ -102,7 +116,7 @@ func _ready() -> void:
 	Game.turn_changed.connect(_on_turn_changed)
 	Game.check.connect(_on_check)
 	Game.game_over.connect(_on_game_over)
-	_overlay.rematch_requested.connect(_new_game)
+	_overlay.rematch_requested.connect(_on_rematch_pressed)
 	Settings.changed.connect(_on_settings_changed)
 
 	_spawn_all_pieces()
@@ -178,6 +192,9 @@ shader_type sky;
 uniform vec3 top_color = vec3(0.06, 0.05, 0.16);
 uniform vec3 horizon_color = vec3(0.46, 0.20, 0.52);
 uniform vec3 ground_color = vec3(0.04, 0.03, 0.09);
+uniform float star_intensity = 1.0;
+uniform vec3 aurora_color = vec3(0.3, 1.0, 0.6);
+uniform float aurora_amount = 0.0;
 float hash3(vec3 p) {
 	p = fract(p * 0.3183099 + 0.1);
 	p *= 17.0;
@@ -195,13 +212,20 @@ void sky() {
 	float star = hash3(cell);
 	if (star > 0.9991 && h > 0.03) {
 		float tw = 0.55 + 0.45 * sin(TIME * 2.2 + star * 900.0);
-		col += vec3(0.75, 0.80, 0.95) * tw * smoothstep(0.03, 0.22, h);
+		col += vec3(0.75, 0.80, 0.95) * tw * smoothstep(0.03, 0.22, h) * star_intensity;
+	}
+	if (aurora_amount > 0.001 && h > 0.08) {
+		float band = sin(EYEDIR.x * 3.1 + EYEDIR.z * 2.3 + TIME * 0.12)
+			* sin(h * 9.0 + TIME * 0.07);
+		float veil = smoothstep(0.08, 0.3, h) * smoothstep(0.9, 0.45, h);
+		col += aurora_color * max(band, 0.0) * veil * aurora_amount;
 	}
 	COLOR = col;
 }
 """
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = sky_shader
+	_sky_mat = sky_mat
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	env.sky = sky
@@ -247,6 +271,7 @@ void sky() {
 
 	# Neutral white key so the black/white armies stay truly black and white.
 	var sun := DirectionalLight3D.new()
+	_sun = sun
 	sun.rotation = Vector3(deg_to_rad(-55), deg_to_rad(-40), 0)
 	sun.light_energy = 1.25
 	sun.light_color = Color(1.0, 0.99, 0.96)
@@ -256,6 +281,7 @@ void sky() {
 
 	# Cool cyan fill lifts the dark army's far faces off the dark tiles.
 	var fill := DirectionalLight3D.new()
+	_fill = fill
 	fill.rotation = Vector3(deg_to_rad(-24), deg_to_rad(140), 0)
 	fill.light_energy = 0.5
 	fill.light_color = Color(0.55, 0.75, 1.0)
@@ -263,6 +289,7 @@ void sky() {
 
 	# Low magenta rim from behind: a colored edge on every silhouette.
 	var rim := DirectionalLight3D.new()
+	_rim = rim
 	rim.rotation = Vector3(deg_to_rad(-12), deg_to_rad(180), 0)
 	rim.light_energy = 0.3
 	rim.light_color = Color(1.0, 0.45, 0.85)
@@ -300,15 +327,29 @@ func _update_camera_framing() -> void:
 ## Place the camera on its orbit (yaw/tilt/zoom over the aspect-tuned base)
 ## and refresh the home position the battle dolly returns to.
 func _apply_camera() -> void:
-	var pitch := clampf(_base_pitch + _pitch_off, deg_to_rad(26.0), deg_to_rad(74.0))
-	var dist := _base_dist * clampf(_zoom, 0.72, 1.4)
-	_cam_home = Vector3(
+	var pitch := clampf(_base_pitch + _pitch_off, deg_to_rad(20.0), deg_to_rad(74.0))
+	var dist := _base_dist * clampf(_zoom, 0.16, 1.4)
+	_cam_home = _pan + Vector3(
 		dist * cos(pitch) * sin(_orbit_yaw),
 		dist * sin(pitch),
 		dist * cos(pitch) * cos(_orbit_yaw))
 	if not _cam_dollied:
 		_camera.position = _cam_home
-		_camera.look_at(Vector3.ZERO, Vector3.UP)
+		_camera.look_at(_pan, Vector3.UP)
+
+
+## Slide the orbit centre across the board (free-look). Screen-space drag maps
+## to the camera's ground-plane axes; speed scales with zoom so a fully zoomed
+## view pans by inches.
+func _pan_by(delta: Vector2) -> void:
+	var speed := 0.0035 * _base_dist * clampf(_zoom, 0.16, 1.4)
+	var right := Vector3(cos(_orbit_yaw), 0, -sin(_orbit_yaw))
+	var fwd := Vector3(-sin(_orbit_yaw), 0, -cos(_orbit_yaw))
+	_pan += (-right * delta.x + fwd * -delta.y) * speed
+	_pan.x = clampf(_pan.x, -4.8, 4.8)
+	_pan.z = clampf(_pan.z, -4.8, 4.8)
+	_pan.y = 0.0
+	_apply_camera()
 
 
 func _orbit_by(delta: Vector2) -> void:
@@ -318,7 +359,8 @@ func _orbit_by(delta: Vector2) -> void:
 
 
 func _nudge_zoom(dz: float) -> void:
-	_zoom = clampf(_zoom + dz, 0.72, 1.4)
+	# Finer steps the closer you are, so max zoom is controllable.
+	_zoom = clampf(_zoom + dz * maxf(_zoom, 0.25), 0.16, 1.4)
 	_apply_camera()
 
 
@@ -326,6 +368,7 @@ func _reset_view() -> void:
 	_orbit_yaw = 0.0
 	_pitch_off = 0.0
 	_zoom = 1.0
+	_pan = Vector3.ZERO
 	_apply_camera()
 
 
@@ -347,6 +390,7 @@ func _build_board() -> void:
 	_net.opponent_joined.connect(_on_net_opponent_joined)
 	_net.remote_move.connect(_on_remote_move)
 	_net.net_error.connect(_on_net_error)
+	_net.rematch_started.connect(_on_net_rematch)
 	# Board3D._ready() already ran during add_child() above (with its
 	# show_coordinates default), so syncing to the persisted Settings value
 	# happens via _on_settings_changed() -> set_show_coordinates(), called once
@@ -412,8 +456,86 @@ func _build_hud() -> void:
 	corner.add_child(menu_btn)
 
 	_build_points_panel(layer)
+	_build_clock_panel(layer)
+	_build_confirm_bar(layer)
 	_build_menu_sheet(layer)
 	_build_online_panel(layer)
+
+
+## Left-edge chess clocks (Bullet/Blitz/Rapid), Black above White. Hidden in
+## casual games; the active side's time glows gold and reddens under 10s.
+func _build_clock_panel(layer: CanvasLayer) -> void:
+	var edge := MarginContainer.new()
+	edge.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	edge.grow_horizontal = Control.GROW_DIRECTION_END
+	edge.grow_vertical = Control.GROW_DIRECTION_BOTH
+	edge.add_theme_constant_override("margin_left", 18)
+	edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(edge)
+
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.self_modulate = Color(1, 1, 1, 0.88)
+	edge.add_child(card)
+	_clock_panel = card
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(col)
+
+	var bt := Label.new()
+	bt.text = "BLACK"
+	bt.theme_type_variation = "SectionLabel"
+	bt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(bt)
+	_clock_black = Label.new()
+	_clock_black.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_clock_black.add_theme_font_size_override("font_size", 40)
+	col.add_child(_clock_black)
+	col.add_child(HSeparator.new())
+	var wt := Label.new()
+	wt.text = "WHITE"
+	wt.theme_type_variation = "SectionLabel"
+	wt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(wt)
+	_clock_white = Label.new()
+	_clock_white.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_clock_white.add_theme_font_size_override("font_size", 40)
+	col.add_child(_clock_white)
+
+
+func _fmt_clock(ms: int) -> String:
+	var sec := int(ceil(ms / 1000.0))
+	return "%d:%02d" % [sec / 60, sec % 60]
+
+
+## Tick the active side's clock in real time. Clocks run from the first move,
+## pause for nothing (that is what bullet IS), and a fallen flag ends the game.
+func _process(delta: float) -> void:
+	if Game.time_control <= 0 or _game_over or Game.net_mode:
+		if _clock_panel != null:
+			_clock_panel.visible = Game.time_control > 0 and not Game.net_mode
+		return
+	_clock_panel.visible = true
+	if Game.move_history.size() > 0:
+		var side: int = Game.side_to_move()
+		Game.clock_ms[side] = maxi(Game.clock_ms[side] - int(delta * 1000.0), 0)
+		if Game.clock_ms[side] == 0:
+			Game.flag_fell(side)
+	var gold := Color(1.0, 0.85, 0.42)
+	var plain := Color(0.94, 0.91, 0.83)
+	var danger := Color(1.0, 0.4, 0.35)
+	var stm: int = Game.side_to_move()
+	for pair in [[_clock_white, ChessTypes.PieceColor.WHITE], [_clock_black, ChessTypes.PieceColor.BLACK]]:
+		var lbl: Label = pair[0]
+		var c: int = pair[1]
+		var ms: int = Game.clock_ms[c]
+		lbl.text = _fmt_clock(ms)
+		var col := gold if stm == c else plain
+		if ms < 10000 and stm == c:
+			col = danger
+		lbl.add_theme_color_override("font_color", col)
 
 
 ## Right-edge points counter: captured material per army — running totals,
@@ -712,10 +834,44 @@ func _start_net_game(as_host: bool) -> void:
 	Game.net_mode = true
 	Game.vs_ai = false
 	Game.coach_mode = false
-	_net_color = ChessTypes.PieceColor.WHITE if as_host else ChessTypes.PieceColor.BLACK
+	_net_color = ChessTypes.PieceColor.WHITE if _net.my_side_is_white() \
+		else ChessTypes.PieceColor.BLACK
 	_net_waiting = as_host
 	_remote_queue.clear()
 	_new_game(true)
+
+
+## The overlay's Rematch button: online it VOTES (the room persists until you
+## leave — Menu > New Game exits it); offline it simply starts a new game.
+func _on_rematch_pressed() -> void:
+	if Game.net_mode and _net.active:
+		_net.request_rematch()
+		Audio.play_ui()
+		_overlay.show_result("Rematch", "Waiting for your opponent to accept…")
+	else:
+		_new_game()
+
+
+## Both players voted: same room, fresh board, colors swapped.
+func _on_net_rematch() -> void:
+	_overlay.hide_result()
+	_game_over = false
+	_busy = false
+	_remote_queue.clear()
+	_net_color = ChessTypes.PieceColor.WHITE if _net.my_side_is_white() \
+		else ChessTypes.PieceColor.BLACK
+	_net_waiting = false
+	_clear_selection()
+	_cancel_staged()
+	_board.clear_last_move()
+	Game.start_new_game()
+	_spawn_all_pieces()
+	_update_turn_label()
+	_refresh_option_buttons()
+	Audio.play_select()
+	Haptics.pulse("select")
+	var side := "White" if _net_color == ChessTypes.PieceColor.WHITE else "Black"
+	_status_label.text = "Rematch! You are %s" % side
 
 
 func _end_net_game() -> void:
@@ -813,6 +969,8 @@ func _spawn_piece(color: int, type: int, sq: Vector2i) -> void:
 	_board.add_child(p)
 	p.setup(color, type, sq)
 	p.set_badge_visible(Settings.show_piece_values)
+	var elem := randi() % 6
+	p.set_element(elem, BattleFX.ELEMENT_COLORS[elem])
 	p.position = _board.board_to_world(sq)
 	_pieces[sq] = p
 
@@ -833,6 +991,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			_battle.skip_current()
 		return
 
+	# macOS trackpads speak in gestures, not wheel clicks: two-finger scroll
+	# and pinch both zoom (this was the "zoom does nothing on my Mac" bug).
+	if event is InputEventMagnifyGesture:
+		_nudge_zoom((1.0 - event.factor) * 1.4)
+		return
+	if event is InputEventPanGesture:
+		_nudge_zoom(event.delta.y * 0.025)
+		return
 	if event is InputEventMouseButton:
 		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_nudge_zoom(-0.07)
@@ -840,22 +1006,51 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_nudge_zoom(0.07)
 			return
-		if event.button_index == MOUSE_BUTTON_RIGHT:
+		if event.button_index == MOUSE_BUTTON_RIGHT or event.button_index == MOUSE_BUTTON_MIDDLE:
 			_orbiting = event.pressed
+			_orbit_is_pan = event.button_index == MOUSE_BUTTON_MIDDLE
 			_orbit_last = event.position
 			return
-	if event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_RIGHT):
+	if event is InputEventMouseMotion \
+			and (event.button_mask & (MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE)):
 		if _orbiting:
-			_orbit_by(event.position - _orbit_last)
+			if _orbit_is_pan:
+				_pan_by(event.position - _orbit_last)
+			else:
+				_orbit_by(event.position - _orbit_last)
 			_orbit_last = event.position
 		return
 
 	if event is InputEventScreenTouch:
 		if event.pressed:
+			_touches[event.index] = event.position
+			if _touches.size() >= 2:
+				# Second finger down: cancel any piece/orbit gesture, go pinch.
+				_press_active = false
+				_orbiting = false
+				_pinch_dist = -1.0
+				return
 			_on_press(event.position)
 		else:
+			_touches.erase(event.index)
+			_pinch_dist = -1.0
+			if _touches.size() >= 1:
+				return
 			_on_release(event.position)
 	elif event is InputEventScreenDrag:
+		_touches[event.index] = event.position
+		if _touches.size() >= 2:
+			var pts := _touches.values()
+			var a: Vector2 = pts[0]
+			var b: Vector2 = pts[1]
+			var dist := a.distance_to(b)
+			var mid := (a + b) * 0.5
+			if _pinch_dist > 0.0:
+				_nudge_zoom((_pinch_dist - dist) * 0.0035)
+				_pan_by(mid - _pinch_mid)
+			_pinch_dist = dist
+			_pinch_mid = mid
+			return
 		_on_motion(event.position)
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -887,7 +1082,10 @@ func _on_motion(pos: Vector2) -> void:
 	if not _press_active:
 		return
 	if _orbiting:
-		_orbit_by(pos - _orbit_last)
+		if _orbit_is_pan:
+			_pan_by(pos - _orbit_last)
+		else:
+			_orbit_by(pos - _orbit_last)
 		_orbit_last = pos
 	elif _dragging:
 		_update_drag(pos)
@@ -896,6 +1094,8 @@ func _on_motion(pos: Vector2) -> void:
 		_update_drag(pos)
 	elif _orbit_candidate and pos.distance_to(_press_pos) > DRAG_THRESHOLD:
 		_orbiting = true
+		# Zoomed right in, an empty-space drag means "look around", not "spin".
+		_orbit_is_pan = _zoom < 0.55
 		_orbit_last = pos
 
 
@@ -938,6 +1138,10 @@ func _pick_square(pos: Vector2) -> Vector2i:
 func _handle_tap(sq: Vector2i) -> void:
 	if not Game.is_human_turn():
 		return
+	# A staged move is waiting on the Confirm bar: any other board tap
+	# cancels it first, then the tap proceeds normally (fast re-aim).
+	if _pending_move != null:
+		_cancel_staged()
 	if _selected == INVALID:
 		_try_select(sq)
 		return
@@ -950,7 +1154,10 @@ func _handle_tap(sq: Vector2i) -> void:
 		_board.clear_highlights()
 		_selected = INVALID
 		_legal_targets = []
-		await _run_turn(move)
+		if Settings.confirm_moves:
+			_stage_move(move)
+		else:
+			await _run_turn(move)
 	elif Game.board.piece_color_at(sq) == Game.side_to_move():
 		_try_select(sq)
 	else:
@@ -1040,7 +1247,10 @@ func _end_drag(pos: Vector2) -> void:
 			_drag_piece.position = _board.board_to_world(_drag_from)
 		_drag_piece = null
 		_legal_targets = []
-		await _run_turn(move)
+		if Settings.confirm_moves:
+			_stage_move(move)
+		else:
+			await _run_turn(move)
 	else:
 		if is_instance_valid(_drag_piece):
 			await _glide(_drag_piece, _board.board_to_world(_drag_from))
@@ -1073,6 +1283,69 @@ func _resolve_move(target_sq: Vector2i) -> ChessMove:
 		if m.promotion == choice:
 			return m
 	return matches[0]
+
+
+# ----------------------------------------------------------------------------
+# Confirm-move staging
+# ----------------------------------------------------------------------------
+
+var _pending_move: ChessMove = null
+var _confirm_bar: Control = null
+
+
+## Hold the chosen move and ask for confirmation: the from/to squares glow
+## (the coach-suggestion layer doubles as the preview) and a Confirm/Cancel
+## bar rises at the bottom.
+func _stage_move(move: ChessMove) -> void:
+	_pending_move = move
+	_board.show_best_move(move.from, move.to)
+	_confirm_bar.visible = true
+	Audio.play_ui()
+
+
+func _cancel_staged() -> void:
+	_pending_move = null
+	_board.clear_best_move()
+	_confirm_bar.visible = false
+
+
+func _confirm_staged() -> void:
+	if _pending_move == null or _busy:
+		return
+	var mv := _pending_move
+	_pending_move = null
+	_board.clear_best_move()
+	_confirm_bar.visible = false
+	await _run_turn(mv)
+
+
+func _build_confirm_bar(layer: CanvasLayer) -> void:
+	_confirm_bar = MarginContainer.new()
+	_confirm_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_confirm_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_confirm_bar.add_theme_constant_override("margin_bottom", 40)
+	_confirm_bar.visible = false
+	layer.add_child(_confirm_bar)
+
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 16)
+	_confirm_bar.add_child(row)
+
+	var ok := _make_hud_button("Confirm Move")
+	ok.theme_type_variation = "PrimaryButton"
+	ok.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ok.custom_minimum_size = Vector2(320, 92)
+	ok.pressed.connect(_confirm_staged)
+	row.add_child(ok)
+
+	var no := _make_hud_button("Cancel")
+	no.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	no.custom_minimum_size = Vector2(200, 92)
+	no.pressed.connect(func() -> void:
+		_cancel_staged()
+		Audio.play_ui())
+	row.add_child(no)
 
 
 # ----------------------------------------------------------------------------
@@ -1116,19 +1389,14 @@ func _perform_move(move: ChessMove) -> void:
 		battled = true
 		var victim_white := captured.piece_color == ChessTypes.PieceColor.WHITE
 		_impact_debris_color = Color(0.90, 0.87, 0.80) if victim_white else Color(0.16, 0.16, 0.20)
-		# Special powers, act I: the doom-mark (or charge lane) appears as the
-		# attacker sets out, and burns under the victim through the whole duel.
+		_impact_element = mover.element
+		_impact_victim = captured
+		# Special powers, act I: the doom-mark burns under the victim in the
+		# attacker's ELEMENT color as it sets out (cavalry also kicks a wake).
 		var mark_pos := _board.board_to_world(move.captured_square)
-		match mover.piece_type if Settings.powers_enabled else -1:
-			ChessTypes.Piece.BISHOP:
-				_fx.power_mark(mark_pos, Color(0.55, 0.80, 1.0))
-			ChessTypes.Piece.QUEEN:
-				_fx.power_mark(mark_pos, Color(0.80, 0.45, 1.0))
-			ChessTypes.Piece.KING:
-				_fx.power_mark(mark_pos, Color(1.0, 0.85, 0.40))
-			ChessTypes.Piece.ROOK:
-				_fx.power_mark(mark_pos, Color(1.0, 0.60, 0.25))
-			ChessTypes.Piece.KNIGHT:
+		if Settings.powers_enabled:
+			_fx.power_mark(mark_pos, BattleFX.ELEMENT_COLORS[mover.element])
+			if mover.piece_type == ChessTypes.Piece.KNIGHT:
 				_fx.charge_wake(mover.position, mark_pos)
 		Audio.start_drums()
 		if _arena != null:
@@ -1411,6 +1679,94 @@ func _apply_graphics() -> void:
 	if _arena != null:
 		_arena.visible = Settings.arena_enabled
 		_arena.set_torch_shadows(desktop and q >= 2)
+	_apply_mood()
+
+
+## Ten hand-tuned atmospheres, each soothing in its own register. A mood is a
+## complete relight: sky gradient + stars/aurora, fog, sun/fill/rim colors,
+## torch fire, moon, cloud tint and the sea's palette.
+const MOODS := [
+	{"name": "Midnight", "top": Color(0.06, 0.05, 0.16), "hor": Color(0.46, 0.20, 0.52),
+		"gnd": Color(0.04, 0.03, 0.09), "fog": Color(0.28, 0.15, 0.38), "fogd": 0.014,
+		"sun": Color(1.0, 0.99, 0.96), "fill": Color(0.55, 0.75, 1.0), "rim": Color(1.0, 0.45, 0.85),
+		"torch": Color(1.0, 0.55, 0.18), "moon": Color(0.95, 0.88, 0.78),
+		"wdeep": Color(0.03, 0.04, 0.10), "wshal": Color(0.25, 0.15, 0.40),
+		"cloud": Color(0.75, 0.70, 0.85), "stars": 1.0, "aurora": 0.0, "amb": 0.55},
+	{"name": "Rose Dawn", "top": Color(0.25, 0.18, 0.32), "hor": Color(0.95, 0.55, 0.45),
+		"gnd": Color(0.18, 0.10, 0.14), "fog": Color(0.52, 0.32, 0.34), "fogd": 0.012,
+		"sun": Color(1.0, 0.9, 0.8), "fill": Color(0.8, 0.7, 0.9), "rim": Color(1.0, 0.62, 0.5),
+		"torch": Color(1.0, 0.6, 0.3), "moon": Color(1.0, 0.92, 0.85),
+		"wdeep": Color(0.10, 0.06, 0.10), "wshal": Color(0.85, 0.48, 0.40),
+		"cloud": Color(1.0, 0.78, 0.72), "stars": 0.1, "aurora": 0.0, "amb": 0.7},
+	{"name": "Ember Dusk", "top": Color(0.12, 0.06, 0.10), "hor": Color(0.85, 0.35, 0.12),
+		"gnd": Color(0.08, 0.04, 0.04), "fog": Color(0.40, 0.18, 0.10), "fogd": 0.014,
+		"sun": Color(1.0, 0.75, 0.5), "fill": Color(0.6, 0.5, 0.7), "rim": Color(1.0, 0.5, 0.2),
+		"torch": Color(1.0, 0.5, 0.15), "moon": Color(1.0, 0.75, 0.55),
+		"wdeep": Color(0.06, 0.03, 0.04), "wshal": Color(0.80, 0.30, 0.10),
+		"cloud": Color(0.9, 0.55, 0.35), "stars": 0.3, "aurora": 0.0, "amb": 0.6},
+	{"name": "Deep Ocean", "top": Color(0.02, 0.06, 0.14), "hor": Color(0.10, 0.35, 0.50),
+		"gnd": Color(0.02, 0.05, 0.08), "fog": Color(0.08, 0.22, 0.32), "fogd": 0.016,
+		"sun": Color(0.85, 0.95, 1.0), "fill": Color(0.4, 0.8, 1.0), "rim": Color(0.3, 0.9, 0.9),
+		"torch": Color(0.35, 0.85, 1.0), "moon": Color(0.8, 0.92, 1.0),
+		"wdeep": Color(0.02, 0.08, 0.14), "wshal": Color(0.15, 0.50, 0.60),
+		"cloud": Color(0.5, 0.7, 0.85), "stars": 0.6, "aurora": 0.0, "amb": 0.5},
+	{"name": "Forest Twilight", "top": Color(0.04, 0.10, 0.08), "hor": Color(0.25, 0.45, 0.30),
+		"gnd": Color(0.03, 0.06, 0.04), "fog": Color(0.15, 0.28, 0.20), "fogd": 0.016,
+		"sun": Color(0.95, 1.0, 0.9), "fill": Color(0.5, 0.85, 0.6), "rim": Color(0.7, 1.0, 0.6),
+		"torch": Color(1.0, 0.62, 0.25), "moon": Color(0.9, 0.95, 0.85),
+		"wdeep": Color(0.03, 0.07, 0.05), "wshal": Color(0.30, 0.50, 0.35),
+		"cloud": Color(0.6, 0.75, 0.65), "stars": 0.5, "aurora": 0.0, "amb": 0.55},
+	{"name": "Aurora", "top": Color(0.03, 0.05, 0.12), "hor": Color(0.15, 0.45, 0.40),
+		"gnd": Color(0.02, 0.04, 0.08), "fog": Color(0.10, 0.28, 0.26), "fogd": 0.013,
+		"sun": Color(0.9, 1.0, 0.95), "fill": Color(0.4, 0.9, 0.8), "rim": Color(0.4, 1.0, 0.7),
+		"torch": Color(0.5, 0.95, 0.75), "moon": Color(0.85, 1.0, 0.92),
+		"wdeep": Color(0.02, 0.06, 0.08), "wshal": Color(0.20, 0.60, 0.50),
+		"cloud": Color(0.5, 0.8, 0.7), "stars": 0.8, "aurora": 0.35, "amb": 0.5},
+	{"name": "Sakura", "top": Color(0.30, 0.22, 0.34), "hor": Color(0.98, 0.75, 0.80),
+		"gnd": Color(0.22, 0.14, 0.18), "fog": Color(0.60, 0.45, 0.50), "fogd": 0.012,
+		"sun": Color(1.0, 0.95, 0.92), "fill": Color(0.95, 0.8, 0.9), "rim": Color(1.0, 0.7, 0.8),
+		"torch": Color(1.0, 0.7, 0.6), "moon": Color(1.0, 0.95, 0.95),
+		"wdeep": Color(0.10, 0.07, 0.10), "wshal": Color(0.95, 0.70, 0.75),
+		"cloud": Color(1.0, 0.85, 0.88), "stars": 0.05, "aurora": 0.0, "amb": 0.75},
+	{"name": "Desert Night", "top": Color(0.05, 0.05, 0.12), "hor": Color(0.55, 0.40, 0.28),
+		"gnd": Color(0.06, 0.05, 0.04), "fog": Color(0.30, 0.24, 0.18), "fogd": 0.012,
+		"sun": Color(1.0, 0.95, 0.85), "fill": Color(0.7, 0.65, 0.8), "rim": Color(1.0, 0.75, 0.5),
+		"torch": Color(1.0, 0.58, 0.2), "moon": Color(1.0, 0.85, 0.6),
+		"wdeep": Color(0.30, 0.24, 0.15), "wshal": Color(0.60, 0.50, 0.32),
+		"cloud": Color(0.7, 0.6, 0.5), "stars": 0.9, "aurora": 0.0, "amb": 0.5},
+	{"name": "Misty Morn", "top": Color(0.55, 0.60, 0.68), "hor": Color(0.85, 0.88, 0.90),
+		"gnd": Color(0.45, 0.48, 0.52), "fog": Color(0.75, 0.78, 0.82), "fogd": 0.028,
+		"sun": Color(1.0, 1.0, 0.98), "fill": Color(0.85, 0.88, 0.95), "rim": Color(0.95, 0.95, 1.0),
+		"torch": Color(1.0, 0.68, 0.35), "moon": Color(1.0, 1.0, 0.98),
+		"wdeep": Color(0.40, 0.45, 0.50), "wshal": Color(0.80, 0.85, 0.88),
+		"cloud": Color(0.95, 0.96, 1.0), "stars": 0.0, "aurora": 0.0, "amb": 0.95},
+	{"name": "Starlit Void", "top": Color(0.01, 0.01, 0.03), "hor": Color(0.06, 0.04, 0.10),
+		"gnd": Color(0.01, 0.01, 0.02), "fog": Color(0.03, 0.03, 0.06), "fogd": 0.010,
+		"sun": Color(0.85, 0.88, 1.0), "fill": Color(0.4, 0.5, 0.8), "rim": Color(0.6, 0.6, 1.0),
+		"torch": Color(0.55, 0.65, 1.0), "moon": Color(0.9, 0.92, 1.0),
+		"wdeep": Color(0.01, 0.01, 0.02), "wshal": Color(0.10, 0.08, 0.20),
+		"cloud": Color(0.3, 0.3, 0.45), "stars": 1.7, "aurora": 0.0, "amb": 0.35},
+]
+
+
+func _apply_mood() -> void:
+	if _sky_mat == null:
+		return
+	var m: Dictionary = MOODS[clampi(Settings.arena_mood, 0, MOODS.size() - 1)]
+	_sky_mat.set_shader_parameter("top_color", Vector3(m.top.r, m.top.g, m.top.b))
+	_sky_mat.set_shader_parameter("horizon_color", Vector3(m.hor.r, m.hor.g, m.hor.b))
+	_sky_mat.set_shader_parameter("ground_color", Vector3(m.gnd.r, m.gnd.g, m.gnd.b))
+	_sky_mat.set_shader_parameter("star_intensity", m.stars)
+	_sky_mat.set_shader_parameter("aurora_amount", m.aurora)
+	_env.fog_light_color = m.fog
+	_env.fog_density = m.fogd
+	_env.ambient_light_energy = m.amb
+	_sun.light_color = m.sun
+	_fill.light_color = m.fill
+	_rim.light_color = m.rim
+	if _arena != null:
+		_arena.apply_mood(m.torch, m.moon, m.wdeep, m.wshal, m.cloud,
+			0.25 if Settings.arena_mood == 7 else 1.0)
 
 
 func _apply_battle_speed() -> void:
@@ -1524,15 +1880,19 @@ func _on_battle_impact(impact_position: Vector3, attacker_type: int) -> void:
 				.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
 			t.tween_property(bys, "position:y", 0.0, 0.16) \
 				.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_BOUNCE)
-	# Special powers, act II: the payoff. The queen calls lightning down, the
-	# golem splits the stone, the king's blade leaves a burning cross.
-	match attacker_type if Settings.powers_enabled else -1:
-		ChessTypes.Piece.QUEEN:
-			_fx.lightning(impact_position)
-		ChessTypes.Piece.ROOK:
-			_fx.ground_cracks(impact_position, Color(1.0, 0.55, 0.20))
-		ChessTypes.Piece.KING:
+	# Special powers, act II: the attacker's ELEMENT detonates on the kill —
+	# fire pillars, frost rings, forked lightning, torn earth, gales, arcana —
+	# and royalty keeps its signature flourish on top.
+	if Settings.powers_enabled:
+		_fx.elemental_impact(_impact_element, impact_position)
+		if attacker_type == ChessTypes.Piece.KING:
 			_fx.slash_cross(impact_position, Color(1.0, 0.85, 0.40))
+	# Elemental death: the victim dissolves along a glowing edge in the
+	# killer's element while its death animation plays.
+	if _impact_victim != null and is_instance_valid(_impact_victim):
+		_fx.dissolve(_impact_victim, _impact_debris_color.lightened(0.15),
+			BattleFX.ELEMENT_COLORS[_impact_element], 1.25)
+		_impact_victim = null
 
 
 # ----------------------------------------------------------------------------
@@ -1728,6 +2088,16 @@ func _on_game_over(result: String) -> void:
 		"black":
 			_status_label.text = "Checkmate — Black wins!"
 			_overlay.show_result("Checkmate", "Black wins")
+			Audio.play_checkmate()
+			_topple_king(ChessTypes.PieceColor.WHITE)
+		"white_time":
+			_status_label.text = "Flag falls — White wins on time!"
+			_overlay.show_result("Time!", "White wins on time")
+			Audio.play_checkmate()
+			_topple_king(ChessTypes.PieceColor.BLACK)
+		"black_time":
+			_status_label.text = "Flag falls — Black wins on time!"
+			_overlay.show_result("Time!", "Black wins on time")
 			Audio.play_checkmate()
 			_topple_king(ChessTypes.PieceColor.WHITE)
 		_:

@@ -130,10 +130,12 @@ func _build_wardrobe(is_white: bool) -> void:
 	if is_white:
 		_armor = _mat(Color(0.87, 0.86, 0.81), 0.72, 0.38)
 		_cloth = _mat(Color(0.90, 0.87, 0.79), 0.0, 0.88)
+		_add_weave(_cloth)
 		_leather = _mat(Color(0.56, 0.49, 0.40), 0.05, 0.75)
 	else:
 		_armor = _mat(Color(0.14, 0.14, 0.18), 0.85, 0.42)
 		_cloth = _mat(Color(0.11, 0.11, 0.14), 0.0, 0.9)
+		_add_weave(_cloth)
 		_leather = _mat(Color(0.23, 0.20, 0.18), 0.05, 0.78)
 	_trim = _mat(Color(0.82, 0.60, 0.22), 1.0, 0.30)
 	_steel = _mat(Color(0.72, 0.75, 0.80), 1.0, 0.22)
@@ -143,17 +145,38 @@ func _build_wardrobe(is_white: bool) -> void:
 	_ember.emission_energy_multiplier = 2.0
 	if is_white:
 		_skin = _mat(Color(0.85, 0.70, 0.60), 0.0, 0.55)
+		_skin.subsurf_scatter_enabled = true
+		_skin.subsurf_scatter_strength = 0.3
 		_hair = _mat(Color(0.30, 0.22, 0.15), 0.0, 0.8)
 		_lips = _mat(Color(0.62, 0.38, 0.34), 0.0, 0.6)
 	else:
 		# The obsidian army: ashen violet-grey skin, near-black hair.
 		_skin = _mat(Color(0.46, 0.44, 0.55), 0.0, 0.55)
+		_skin.subsurf_scatter_enabled = true
+		_skin.subsurf_scatter_strength = 0.22
 		_hair = _mat(Color(0.09, 0.09, 0.12), 0.0, 0.8)
 		_lips = _mat(Color(0.32, 0.26, 0.38), 0.0, 0.6)
 	_eye_white = _mat(Color(0.93, 0.91, 0.87), 0.0, 0.35)
 	_iris = _mat(Color(0.10, 0.13, 0.18), 0.0, 0.25)
 	_body = _armor
 	_accent = _trim
+
+
+## Fine woven-fabric normal detail (embedded into the glTF on export).
+static func _add_weave(m: StandardMaterial3D) -> void:
+	var nn := FastNoiseLite.new()
+	nn.seed = 42
+	nn.frequency = 0.35
+	var ntex := NoiseTexture2D.new()
+	ntex.noise = nn
+	ntex.seamless = true
+	ntex.as_normal_map = true
+	ntex.bump_strength = 2.0
+	ntex.width = 128
+	ntex.height = 128
+	m.normal_enabled = true
+	m.normal_texture = ntex
+	m.normal_scale = 0.25
 
 
 static func _mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -275,8 +298,10 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 			legs.append(leg)
 
 	var torso := _j(hips, "Torso", Vector3(0, 0.02, 0))
-	# Layered: cloth core, armored breastplate, leather belt, gold buckle.
-	_mm(torso, _cap(0.15, 0.36), Vector3(0, 0.15, 0), Vector3.ZERO, _cloth)
+	# Layered: tailored cloth core (waist taper), breastplate, belt, buckle.
+	var core := _mm(torso, _cap(0.15, 0.36), Vector3(0, 0.17, 0), Vector3.ZERO, _cloth)
+	core.scale = Vector3(1.0, 1.0, 0.86)
+	_mm(torso, _cyl(0.145, 0.125, 0.09), Vector3(0, 0.0, 0), Vector3.ZERO, _cloth)
 	_mm(torso, _box(0.30, 0.23, 0.21), Vector3(0, 0.17, 0.005), Vector3.ZERO, _armor)
 	_mm(torso, _box(0.31, 0.055, 0.22), Vector3(0, 0.02, 0), Vector3.ZERO, _leather)
 	_mm(torso, _box(0.07, 0.055, 0.23), Vector3(0, 0.02, 0), Vector3.ZERO, _trim)
@@ -295,6 +320,8 @@ func _humanoid(rig: Node3D, hip_y: float, leg_len: float, shoulder_y: float,
 		_mm(arm, _sph(0.052), Vector3(0, -arm_len * 0.52, 0.004), Vector3.ZERO, _armor) # elbow
 		var hand := _j(arm, "Hand%s" % nm, Vector3(0, -arm_len, 0))
 		_mm(hand, _sph(0.055), Vector3.ZERO, Vector3.ZERO, _leather)
+		_mm(hand, _cap(0.015, 0.05), Vector3(-0.036 * side, 0.012, 0.024),
+			Vector3(deg_to_rad(35), 0, deg_to_rad(-42.0 * side)), _leather)  # thumb
 		arms["Arm%s" % nm] = arm
 		arms["Hand%s" % nm] = hand
 
@@ -310,10 +337,16 @@ func _build_face(head: Node3D, opts: Dictionary = {}) -> void:
 	var brow_mat: StandardMaterial3D = _hair
 	if opts.get("aged", false):
 		brow_mat = _mat(Color(0.75, 0.75, 0.73), 0.0, 0.85)
+	var glint := _mat(Color(1, 1, 1), 0.0, 0.1)
+	glint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	for side in [-1.0, 1.0]:
-		# Eye: white orb inset into the skull, iris riding its front.
+		# Eye: white orb inset into the skull, iris riding its front, a pin of
+		# catchlight so the gaze reads alive, and an upper lid of skin.
 		_mm(head, _sph_hi(0.026), Vector3(0.043 * side, 0.095, 0.095), Vector3.ZERO, _eye_white)
 		_mm(head, _sph_hi(0.0125), Vector3(0.045 * side, 0.095, 0.117), Vector3.ZERO, _iris)
+		_mm(head, _sph_hi(0.0035), Vector3(0.045 * side + 0.006, 0.101, 0.127), Vector3.ZERO, glint)
+		_mm(head, _box(0.052, 0.011, 0.024), Vector3(0.043 * side, 0.114, 0.098),
+			Vector3(deg_to_rad(18), 0, 0), _skin)
 		# Brow: a small angled ledge above each eye.
 		_mm(head, _box(0.052, 0.012, 0.02), Vector3(0.045 * side, 0.128, 0.102),
 			Vector3(deg_to_rad(12), 0, deg_to_rad(-8.0 * side)), brow_mat)

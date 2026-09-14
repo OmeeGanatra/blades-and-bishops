@@ -10,6 +10,18 @@ extends Node3D
 ## All motion effects respect `reduced_motion` (hitstop + shake become no-ops;
 ## particle bursts still play — they are informative, not disorienting).
 
+## The six battle elements. Every piece is born to one (assigned at spawn);
+## its doom-marks, impact magic and death dissolve all speak that element.
+enum Element { FIRE, ICE, LIGHTNING, EARTH, WIND, ARCANE }
+const ELEMENT_COLORS := {
+	Element.FIRE: Color(1.0, 0.45, 0.15),
+	Element.ICE: Color(0.55, 0.85, 1.0),
+	Element.LIGHTNING: Color(0.85, 0.75, 1.0),
+	Element.EARTH: Color(0.75, 0.55, 0.3),
+	Element.WIND: Color(0.65, 0.95, 0.75),
+	Element.ARCANE: Color(0.8, 0.45, 1.0),
+}
+
 ## Mirrors Settings.reduced_motion; the integrator keeps this in sync.
 var reduced_motion: bool = false
 ## Mirrors Settings.screen_shake — lets players keep effects but calm the camera.
@@ -119,6 +131,127 @@ func impact_burst(pos: Vector3, color: Color = Color(1.0, 0.75, 0.35)) -> void:
 		Vector3.UP, 130.0, 3.2, 5.6, Vector3(0, -9.0, 0), 0.5, 1.0, 3.0)
 	_spawn_shockwave(pos + Vector3(0, 0.1, 0), color)
 	_spawn_flash(pos + Vector3(0, 0.8, 0), color)
+
+
+## The attacker's element detonating on the hit frame, layered over the
+## per-piece signature. Each element has its own physics and shape.
+func elemental_impact(element: int, pos: Vector3) -> void:
+	var col: Color = ELEMENT_COLORS.get(element, Color.WHITE)
+	match element:
+		Element.FIRE:
+			# A flame pillar roaring up, embers raining after.
+			var pillar := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.06
+			cyl.bottom_radius = 0.34
+			cyl.height = 1.8
+			cyl.radial_segments = 10
+			pillar.mesh = cyl
+			var pm := _emissive(col, 3.2)
+			pm.albedo_color.a = 0.75
+			pillar.material_override = pm
+			pillar.position = pos + Vector3(0, 0.9, 0)
+			pillar.scale = Vector3(0.2, 0.1, 0.2)
+			add_child(pillar)
+			var t := pillar.create_tween()
+			t.tween_property(pillar, "scale", Vector3.ONE, 0.16) \
+				.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+			t.parallel().tween_property(pm, "albedo_color:a", 0.0, 0.55)
+			t.tween_callback(pillar.queue_free)
+			_spawn_burst(pos + Vector3(0, 0.6, 0), _spark_mesh, col, 22, 0.8,
+				Vector3.UP, 40.0, 1.8, 3.4, Vector3(0, 2.2, 0), 0.4, 0.9, 4.0)
+		Element.ICE:
+			# Frost: a slow crystalline ring and glittering shards drifting down.
+			_spawn_shockwave(pos + Vector3(0, 0.08, 0), col, 2.0, 0.6)
+			_spawn_burst(pos + Vector3(0, 0.8, 0), _spark_mesh, col, 24, 1.1,
+				Vector3.UP, 70.0, 0.8, 2.0, Vector3(0, -2.2, 0), 0.4, 0.85, 3.5)
+			_spawn_flash(pos + Vector3(0, 0.9, 0), col, 5.0, 0.35)
+		Element.LIGHTNING:
+			lightning(pos)
+		Element.EARTH:
+			ground_cracks(pos, col)
+			_spawn_burst(pos + Vector3(0, 0.4, 0), _debris_mesh, col, 10, 0.7,
+				Vector3.UP, 80.0, 2.0, 3.6, Vector3(0, -12.0, 0), 0.5, 1.0, 0.0)
+		Element.WIND:
+			# A gale: two racing rings and a rising spiral of pale leaves.
+			_spawn_shockwave(pos + Vector3(0, 0.1, 0), col, 2.6, 0.45)
+			_spawn_shockwave(pos + Vector3(0, 0.35, 0), col.lightened(0.2), 2.0, 0.55)
+			_spawn_burst(pos + Vector3(0, 0.5, 0), _spark_mesh, col, 26, 0.9,
+				Vector3.UP, 170.0, 2.4, 4.2, Vector3(0, 3.0, 0), 0.35, 0.75, 2.5)
+		Element.ARCANE:
+			_spawn_burst(pos + Vector3(0, 0.7, 0), _spark_mesh, col, 26, 0.85,
+				Vector3.UP, 60.0, 1.4, 2.8, Vector3(0, 1.6, 0), 0.4, 0.9, 4.0)
+			_spawn_shockwave(pos + Vector3(0, 0.55, 0), col, 1.6, 0.5)
+			_spawn_flash(pos + Vector3(0, 1.0, 0), col, 7.0, 0.3)
+
+
+# Cached dissolve shader (built once): world-space noise eats the mesh from
+# a glowing element-colored edge — no UVs needed, works on every renderer.
+static var _dissolve_shader: Shader = null
+
+static func _get_dissolve_shader() -> Shader:
+	if _dissolve_shader == null:
+		_dissolve_shader = Shader.new()
+		_dissolve_shader.code = """
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec4 base_color : source_color = vec4(0.8, 0.8, 0.8, 1.0);
+uniform vec4 edge_color : source_color = vec4(1.0, 0.5, 0.2, 1.0);
+uniform float progress : hint_range(0.0, 1.0) = 0.0;
+uniform float noise_scale = 9.0;
+varying vec3 wpos;
+float hash3(vec3 p) {
+	p = fract(p * 0.3183099 + 0.1);
+	p *= 17.0;
+	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float vnoise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x);
+	float b = mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x);
+	float c = mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x);
+	float d = mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x);
+	return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	float n = vnoise(wpos * noise_scale);
+	float cut = progress * 1.25;
+	if (n < cut - 0.14) {
+		discard;
+	}
+	float edge = smoothstep(cut - 0.14, cut, n);
+	ALBEDO = base_color.rgb;
+	ROUGHNESS = 0.6;
+	EMISSION = edge_color.rgb * (1.0 - edge) * 4.0;
+}
+"""
+	return _dissolve_shader
+
+
+## Elemental death: the victim's body is eaten away along a glowing noise
+## edge in the killer's element color, synchronized with its death animation.
+func dissolve(victim: Node3D, base: Color, edge: Color, duration: float = 1.3) -> void:
+	if victim == null or not is_instance_valid(victim):
+		return
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_dissolve_shader()
+	mat.set_shader_parameter("base_color", base)
+	mat.set_shader_parameter("edge_color", edge)
+	mat.set_shader_parameter("progress", 0.0)
+	var targets: Array[Node] = victim.find_children("*", "GeometryInstance3D", true, false)
+	for g in targets:
+		if g is Label3D:
+			continue
+		(g as GeometryInstance3D).material_override = mat
+	var t := create_tween()
+	t.tween_method(func(v: float) -> void:
+		mat.set_shader_parameter("progress", v),
+		0.0, 1.0, duration).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
 
 
 ## Light steel-on-steel spray for a parried counter-blow — loud enough to

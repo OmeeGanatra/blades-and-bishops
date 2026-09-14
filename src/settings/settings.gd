@@ -30,6 +30,9 @@ var arena_enabled: bool = true
 var powers_enabled: bool = true
 var screen_shake: bool = true
 var show_piece_values: bool = true
+var confirm_moves: bool = true
+## Arena mood preset index (see main.gd MOODS): 10 hand-tuned atmospheres.
+var arena_mood: int = 0
 
 
 func _ready() -> void:
@@ -70,6 +73,8 @@ func load_settings() -> void:
 	powers_enabled = bool(d.get("powers_enabled", powers_enabled))
 	screen_shake = bool(d.get("screen_shake", screen_shake))
 	show_piece_values = bool(d.get("show_piece_values", show_piece_values))
+	confirm_moves = bool(d.get("confirm_moves", confirm_moves))
+	arena_mood = clampi(int(d.get("arena_mood", arena_mood)), 0, 9)
 
 	changed.emit()
 
@@ -91,6 +96,8 @@ func save() -> void:
 		"powers_enabled": powers_enabled,
 		"screen_shake": screen_shake,
 		"show_piece_values": show_piece_values,
+		"confirm_moves": confirm_moves,
+		"arena_mood": arena_mood,
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:

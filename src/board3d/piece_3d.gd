@@ -30,6 +30,16 @@ const _VALUES := {
 var _value_badge: Label3D = null
 var _badge_visible: bool = true
 
+## This piece's battle element (BattleFX.Element), assigned at spawn. Pure
+## spectacle: it colors doom-marks, impact magic and the death dissolve.
+## The value badge's outline is tinted as the subtle tell.
+var element: int = 0
+
+func set_element(e: int, tint: Color) -> void:
+	element = e
+	if _value_badge != null and is_instance_valid(_value_badge):
+		_value_badge.outline_modulate = Color(tint.r * 0.5, tint.g * 0.5, tint.b * 0.5, 0.9)
+
 # Cached AnimationPlayer of the loaded real model (null for procedural pieces).
 var _anim_player: AnimationPlayer = null
 
