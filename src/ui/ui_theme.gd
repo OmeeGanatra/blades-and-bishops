@@ -66,6 +66,12 @@ static func build() -> Theme:
 	return t
 
 
+## Drop the cached Theme so its styleboxes and font atlases are released while
+## the rendering server is still alive. See MaterialLibrary.clear_cache().
+static func clear_cache() -> void:
+	_cached = null
+
+
 ## A serif display font from the OS (Georgia on Apple platforms, a serif
 ## alias elsewhere). SystemFont falls back to the default font when nothing
 ## matches, so this is always safe. Public: screens that style via

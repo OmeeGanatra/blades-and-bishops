@@ -104,6 +104,34 @@ var _drag_from: Vector2i = INVALID
 var _drag_piece: Piece3D = null
 
 
+# Edge-anchored HUD containers plus their design margins, re-inset whenever the
+# viewport changes so rotation and split-view keep clear of the notch.
+var _safe_area_targets: Array = []
+
+
+## Apply the safe-area inset to `mc` now, and again on every viewport change.
+func _track_safe_area(mc: MarginContainer, base: Vector4) -> void:
+	_safe_area_targets.append([mc, base])
+	SafeArea.apply(mc, base)
+
+
+func _refresh_safe_areas() -> void:
+	for t in _safe_area_targets:
+		if is_instance_valid(t[0]):
+			SafeArea.apply(t[0], t[1])
+
+
+## Release the process-lifetime caches while the servers are still alive.
+##
+## GDScript static vars are torn down AFTER the rendering server finalizes, so a
+## cached Theme or material keeps its textures alive past the point where they
+## can be freed cleanly and Godot reports them as leaked RIDs on quit. Harmless
+## on desktop, where the OS reclaims everything — it matters on iOS.
+func _exit_tree() -> void:
+	MaterialLibrary.clear_cache()
+	UiTheme.clear_cache()
+
+
 func _ready() -> void:
 	get_window().theme = UiTheme.build()
 
@@ -111,6 +139,8 @@ func _ready() -> void:
 	_build_board()
 	_build_ui_overlays()
 	_build_hud()
+	# Rotation, split view and any resize change the usable area.
+	get_viewport().size_changed.connect(_refresh_safe_areas)
 	_force_theme()
 
 	Game.turn_changed.connect(_on_turn_changed)
@@ -420,9 +450,11 @@ func _build_hud() -> void:
 	# Top: whose-turn / status.
 	var top := MarginContainer.new()
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	top.add_theme_constant_override("margin_top", 48)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(top)
+	# Without this the turn indicator sits under the Dynamic Island on a modern
+	# iPhone. No-op on desktop.
+	_track_safe_area(top, Vector4(0, 48, 0, 0))
 
 	_status_label = Label.new()
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -445,8 +477,7 @@ func _build_hud() -> void:
 	var corner := MarginContainer.new()
 	corner.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	corner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	corner.add_theme_constant_override("margin_top", 36)
-	corner.add_theme_constant_override("margin_right", 28)
+	_track_safe_area(corner, Vector4(0, 36, 28, 0))
 	layer.add_child(corner)
 
 	var menu_btn := Button.new()
@@ -1323,7 +1354,8 @@ func _build_confirm_bar(layer: CanvasLayer) -> void:
 	_confirm_bar = MarginContainer.new()
 	_confirm_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	_confirm_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_confirm_bar.add_theme_constant_override("margin_bottom", 40)
+	# Clears the home indicator; without it the confirm buttons sit under it.
+	_track_safe_area(_confirm_bar, Vector4(0, 0, 0, 40))
 	_confirm_bar.visible = false
 	layer.add_child(_confirm_bar)
 

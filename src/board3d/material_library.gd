@@ -62,3 +62,12 @@ static func piece_detail(orig: StandardMaterial3D) -> StandardMaterial3D:
 		mat.anisotropy = spec[4]
 	_cache[key] = mat
 	return mat
+
+
+## Drop the cached materials (and the texture references they hold).
+##
+## Static vars outlive the SceneTree and are torn down AFTER the rendering
+## server finalizes, so anything cached here is reported as a leaked RID on
+## quit. main.gd calls this from _exit_tree(), while the servers are still up.
+static func clear_cache() -> void:
+	_cache.clear()

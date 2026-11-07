@@ -27,9 +27,15 @@ signal show_best_requested
 ## Internal: emitted by the Continue button to resolve present().
 signal _continue_pressed
 
+# The bottom-anchored container, kept so the safe-area inset can be re-applied.
+var _safe_anchor: MarginContainer = null
+
 # Draw above the 3D board and normal HUD, but the integrator's game-over overlay
 # (layer 128) should still win, so stay just below that.
 const _LAYER: int = 110
+
+# Design margins (left, top, right, bottom) before the safe-area inset.
+const _ANCHOR_MARGINS := Vector4(24, 24, 24, 40)
 
 # Phone-friendly sizing.
 const _BADGE_FONT: int = 40
@@ -103,11 +109,12 @@ func _build_ui() -> void:
 	anchor.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	anchor.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	anchor.add_theme_constant_override("margin_left", 24)
-	anchor.add_theme_constant_override("margin_right", 24)
-	anchor.add_theme_constant_override("margin_bottom", 40)
-	anchor.add_theme_constant_override("margin_top", 24)
+	# Design margins plus the device safe area, so the Continue button clears the
+	# home indicator on iPhone. No-op on desktop. Re-applied on resize/rotation.
+	_safe_anchor = anchor
+	SafeArea.apply(anchor, _ANCHOR_MARGINS)
 	_scrim.add_child(anchor)
+	get_viewport().size_changed.connect(_refresh_safe_area)
 
 	_card = PanelContainer.new()
 	_card.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -335,3 +342,9 @@ func _on_show_best_pressed() -> void:
 
 func _on_continue_pressed() -> void:
 	_continue_pressed.emit()
+
+
+## Re-inset the card when the viewport changes (rotation, split view).
+func _refresh_safe_area() -> void:
+	if is_instance_valid(_safe_anchor):
+		SafeArea.apply(_safe_anchor, _ANCHOR_MARGINS)
